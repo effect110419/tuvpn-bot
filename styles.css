@@ -916,11 +916,13 @@ table.tbl { width: 100%; border-collapse: collapse; }
   color: var(--fg-3);
 }
 .empty .emoji {
-  font-size: 32px;
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   margin-bottom: 10px;
   opacity: .5;
 }
+.empty .emoji svg { width: 32px; height: 32px; }
 .empty .title {
   font-size: 14px;
   font-weight: 600;
@@ -2106,7 +2108,7 @@ body.scroll-locked { overflow: hidden; }
   background: var(--accent-dim);
   box-shadow: 0 0 0 1px var(--accent);
 }
-.aud-card-ico { font-size: 20px; line-height: 1; margin-bottom: 5px; }
+.aud-card-ico { line-height: 1; margin-bottom: 5px; color: var(--fg-2); }
 .aud-card-title { font-size: 12px; font-weight: 600; color: var(--fg); margin-bottom: 2px; }
 .aud-card-sub { font-size: 10.5px; color: var(--fg-3); line-height: 1.3; }
 .aud-extra {
@@ -2216,7 +2218,8 @@ body.scroll-locked { overflow: hidden; }
 .cal-user:hover .cal-user-name { color: var(--accent); }
 .cal-user:not(:last-child) { border-bottom: 1px solid var(--border); }
 .cal-user-name { color: var(--fg-2); }
-.cal-user-dev { font-size: 11px; color: var(--fg-4); }
+.cal-user-dev { font-size: 11px; color: var(--fg-4); display: inline-flex; align-items: center; gap: 2px; }
+.cal-user-dev svg { width: 10px; height: 10px; }
 
 /* ==================== TICKETS CHAT ==================== */
 .ticket-modal { height: 80vh; }

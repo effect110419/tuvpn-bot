@@ -151,6 +151,24 @@ ALL_PERMISSIONS = [
     "send_broadcast", "view_analytics", "manage_roles",
 ]
 
+# Группировка ALL_PERMISSIONS для UI редактора ролей (app.js: buildPermissionsUI).
+# Раньше фронт ждал это в "sections" из /admin-api/my-permissions, а бэкенд всегда
+# отдавал {} — экран назначения прав роли был пуст (ни одного чекбокса). Это тот
+# же единственный источник правды ALL_PERMISSIONS, просто с заголовками для UI.
+PERMISSION_SECTIONS = {
+    "users":     {"title": "Пользователи", "view_perm": "view_users",
+                  "actions": {"edit_users": "Редактировать пользователей"}},
+    "finance":   {"title": "Финансы", "view_perm": "view_finance",
+                  "actions": {"edit_finance": "Редактировать финансы"}},
+    "tickets":   {"title": "Тикеты", "view_perm": "view_tickets",
+                  "actions": {"manage_tickets": "Управлять тикетами"}},
+    "servers":   {"title": "Серверы", "view_perm": "view_servers",
+                  "actions": {"manage_servers": "Управлять серверами"}},
+    "analytics": {"title": "Аналитика", "view_perm": "view_analytics", "actions": {}},
+    "broadcast": {"title": "Рассылки", "actions": {"send_broadcast": "Отправить рассылку"}},
+    "roles":     {"title": "Роли и доступы", "actions": {"manage_roles": "Просматривать роли и админов"}},
+}
+
 
 def _compute_admin_permissions(tg_id) -> list:
     """Права конкретного админа: суперадмин — всё; иначе роль ∪ added_permissions − removed_permissions.
@@ -2499,7 +2517,7 @@ def my_permissions():
         "user_id": tg_id,
         "is_superadmin": is_superadmin,
         "permissions": permissions,
-        "sections": {},
+        "sections": PERMISSION_SECTIONS,
         "all_permissions": ALL_PERMISSIONS,
     })
 

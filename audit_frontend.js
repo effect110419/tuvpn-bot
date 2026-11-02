@@ -13,9 +13,9 @@ const _wl = {
 
 /* ── helpers ──────────────────────────────────────────────────────── */
 function _auditScoreBadge(score) {
-  if (score === 'ok')    return '<span class="tag tag-green">✓ OK</span>';
-  if (score === 'warn')  return '<span class="tag tag-yellow">⚠ Внимание</span>';
-  if (score === 'error') return '<span class="tag tag-red">✕ Проблема</span>';
+  if (score === 'ok')    return `<span class="tag tag-green">${ICONS.check} OK</span>`;
+  if (score === 'warn')  return `<span class="tag tag-yellow">${ICONS.alertTriangle} Внимание</span>`;
+  if (score === 'error') return `<span class="tag tag-red">${ICONS.xCircle} Проблема</span>`;
   return '<span class="tag">?</span>';
 }
 
@@ -25,7 +25,7 @@ function _auditServerRow(chk, uid) {
     ? `<button class="btn btn-primary btn-sm aud-fix-btn"
          data-uid="${uid}" data-srvid="${chk.server_id}"
          title="Включить/добавить клиента на этом сервере" style="margin-left:auto">
-         🔧 Починить
+         ${ICONS.wrench} Починить
        </button>`
     : '';
 
@@ -69,13 +69,13 @@ function _auditSubUrlRow(sc) {
             <span class="muted" style="font-size:11px;margin-left:8px">Лимит устройств достигнут — это норма (2/2)</span>`;
   }
   if (sc.valid_json) {
-    return `<span class="tag tag-green">✓ ${sc.response_ms}ms${sc.note ? ' · ' + esc(sc.note) : ''}</span>`;
+    return `<span class="tag tag-green">${ICONS.check} ${sc.response_ms}ms${sc.note ? ' · ' + esc(sc.note) : ''}</span>`;
   }
   return `<span class="tag tag-yellow">${sc.status_code ? 'HTTP ' + sc.status_code : '?'} · ${sc.response_ms}ms${sc.note ? ' · ' + esc(sc.note) : ''}</span>`;
 }
 
 function _deviceRow(d, uid) {
-  const icon = d.device_type === 'ios' ? '🍏' : d.device_type === 'android' ? '🤖' : '💻';
+  const icon = d.device_type === 'ios' ? ICONS.apple : d.device_type === 'android' ? ICONS.android : ICONS.laptop;
   return `<div class="aud-dev-row" data-devid="${d.id}">
     <span class="aud-dev-ico">${icon}</span>
     <div style="flex:1;min-width:0">
@@ -98,7 +98,7 @@ function renderAudit() {
   host.innerHTML = `
     <div class="page-header">
       <div>
-        <div class="page-title">🔍 Диагностика пользователя</div>
+        <div class="page-title">Диагностика пользователя</div>
         <div class="page-sub">Полная проверка: БД · все серверы · устройства — точные данные в реальном времени</div>
       </div>
     </div>
@@ -144,7 +144,7 @@ async function runAudit() {
   const resultEl = $('#auditResult');
   if (!resultEl) return;
   btn.disabled = true;
-  btn.textContent = '⏳ Проверяем…';
+  btn.textContent = 'Проверяем…';
   resultEl.innerHTML = `<div class="aud-loading"><div class="spinner" style="width:22px;height:22px;border:2px solid var(--bg-3);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;display:inline-block;margin-right:10px"></div>Подключаемся к серверам…</div>`;
 
   try {
@@ -165,7 +165,10 @@ function renderAuditReport(r, host) {
   const issues = r.issues || [];
   const srvOk   = (r.server_checks || []).filter(c => c.found && c.enabled !== false && !c.error).length;
   const srvTotal = (r.server_checks || []).length;
-  const scoreColor = r.score === 'ok' ? 'var(--green,#50c878)' : r.score === 'warn' ? '#f5a623' : 'var(--red)';
+  const scoreColor = r.score === 'ok' ? 'var(--green)' : r.score === 'warn' ? 'var(--yellow)' : 'var(--red)';
+  // ${scoreColor}NN (альфа-хекс-суффикс к var()) — невалидный CSS, браузер тихо
+  // игнорирует всё объявление. Для тинтов используем color-mix().
+  const scoreTint = (pct) => `color-mix(in srgb, ${scoreColor} ${pct}%, transparent)`;
 
   let daysLeft = null;
   if (sub && sub.expires_at) {
@@ -174,24 +177,29 @@ function renderAuditReport(r, host) {
 
   host.innerHTML = `
     <!-- Статус-бар -->
-    <div style="background:${scoreColor}18;border:1px solid ${scoreColor}44;border-radius:10px;padding:14px 18px;margin-bottom:18px;display:flex;align-items:center;gap:14px">
-      <span style="font-size:28px">${r.score==='ok'?'✅':r.score==='warn'?'⚠️':'❌'}</span>
+    <div style="background:${scoreTint(10)};border:1px solid ${scoreTint(27)};border-radius:10px;padding:14px 18px;margin-bottom:18px;display:flex;align-items:center;gap:14px">
+      <span style="color:${scoreColor}">${r.score==='ok'
+        ? '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>'
+        : r.score==='warn'
+        ? '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>'
+        : '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>'
+      }</span>
       <div style="flex:1">
         <div style="font-weight:700;font-size:15px">${esc(displayName(u)||String(r.uid))} · ID ${r.uid}</div>
         <div style="font-size:13px;color:var(--fg-2);margin-top:2px">
           Диагностика: ${new Date(r.ts).toLocaleString('ru-RU')}
-          · ${issues.length===0?'<span style="color:var(--green,#50c878)">Проблем не обнаружено</span>':`<span style="color:${scoreColor}">${issues.length} проблем</span>`}
+          · ${issues.length===0?'<span style="color:var(--green)">Проблем не обнаружено</span>':`<span style="color:${scoreColor}">${issues.length} проблем</span>`}
         </div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn btn-success btn-sm" id="auditGrantBtn">📅 Выдать/продлить</button>
-        <button class="btn btn-ghost btn-sm" id="auditRefreshBtn">↻ Перепроверить</button>
+        <button class="btn btn-success btn-sm" id="auditGrantBtn">${ICONS.calendar} Выдать/продлить</button>
+        <button class="btn btn-ghost btn-sm" id="auditRefreshBtn">${ICONS.refresh} Перепроверить</button>
       </div>
     </div>
 
     ${issues.length ? `
-    <div class="card" style="border-color:${scoreColor}55;margin-bottom:16px">
-      <div class="card-head"><div class="card-title">⚠ Проблемы (${issues.length})</div></div>
+    <div class="card" style="border-color:${scoreTint(33)};margin-bottom:16px">
+      <div class="card-head"><div class="card-title">Проблемы (${issues.length})</div></div>
       <div class="card-body" style="padding:12px 16px">
         ${issues.map(i => `<div class="aud-issue">• ${esc(i)}</div>`).join('')}
       </div>
@@ -200,7 +208,7 @@ function renderAuditReport(r, host) {
     <div class="fin-grid" style="margin-bottom:16px">
       <!-- Пользователь -->
       <div class="card">
-        <div class="card-head"><div class="card-title">👤 Пользователь</div></div>
+        <div class="card-head"><div class="card-title">Пользователь</div></div>
         <div class="card-body" style="padding:12px 16px">
           <div class="info"><span class="info-k">TG ID</span><span class="info-v mono">${r.uid}</span></div>
           <div class="info"><span class="info-k">Username</span><span class="info-v">${u.username?'@'+esc(u.username):'—'}</span></div>
@@ -215,7 +223,7 @@ function renderAuditReport(r, host) {
       </div>
       <!-- Подписка -->
       <div class="card">
-        <div class="card-head"><div class="card-title">📋 Активная подписка</div></div>
+        <div class="card-head"><div class="card-title">Активная подписка</div></div>
         <div class="card-body" style="padding:12px 16px">
           ${sub ? `
             <div class="info"><span class="info-k">Статус</span><span class="info-v"><span class="tag tag-green">active</span></span></div>
@@ -233,7 +241,7 @@ function renderAuditReport(r, host) {
     <!-- Серверы -->
     <div class="card" style="margin-bottom:16px">
       <div class="card-head">
-        <div class="card-title">🖥 Статус на серверах</div>
+        <div class="card-title">Статус на серверах</div>
         <div style="font-size:12px;color:var(--fg-3)">${srvOk}/${srvTotal} OK</div>
       </div>
       <div class="card-body" style="padding:12px 16px" id="auditSrvList">
@@ -245,7 +253,7 @@ function renderAuditReport(r, host) {
 
     <!-- sub_url -->
     <div class="card" style="margin-bottom:16px">
-      <div class="card-head"><div class="card-title">🔗 Проверка ссылки подписки</div></div>
+      <div class="card-head"><div class="card-title">Проверка ссылки подписки</div></div>
       <div class="card-body" style="padding:12px 16px">
         ${_auditSubUrlRow(r.sub_url_check)}
         ${r.sub_url_check&&r.sub_url_check.url?`<div class="info" style="margin-top:8px"><span class="info-k">URL</span><span class="info-v mono" style="font-size:10px;word-break:break-all">${esc(r.sub_url_check.url)}</span></div>`:''}
@@ -256,7 +264,7 @@ function renderAuditReport(r, host) {
       <!-- Устройства -->
       <div class="card">
         <div class="card-head">
-          <div class="card-title">📱 Зарегистрированные устройства (${r.devices.length})</div>
+          <div class="card-title">Зарегистрированные устройства (${r.devices.length})</div>
           ${sub?`<div style="font-size:11px;color:var(--fg-3)">${(r.devices||[]).filter(d=>d.is_active).length}/${sub.devices} слотов занято</div>`:''}
         </div>
         <div class="card-body" style="padding:12px 16px" id="auditDevList">
@@ -268,7 +276,7 @@ function renderAuditReport(r, host) {
       </div>
       <!-- Платежи -->
       <div class="card">
-        <div class="card-head"><div class="card-title">💳 Платежи (${r.payments.length})</div></div>
+        <div class="card-head"><div class="card-title">Платежи (${r.payments.length})</div></div>
         <div class="card-body" style="padding:12px 16px">
           ${r.payments.length===0
             ? '<div class="muted" style="text-align:center;padding:8px">Нет платежей</div>'
@@ -287,7 +295,7 @@ function renderAuditReport(r, host) {
 
     ${r.subscriptions.length>1?`
     <div class="card" style="margin-bottom:16px">
-      <div class="card-head"><div class="card-title">🗂 История подписок (${r.subscriptions.length})</div></div>
+      <div class="card-head"><div class="card-title">История подписок (${r.subscriptions.length})</div></div>
       <div class="card-body" style="padding:12px 16px">
         ${r.subscriptions.map(s=>`
           <div class="lst-row" style="padding:5px 0">
@@ -303,32 +311,32 @@ function renderAuditReport(r, host) {
 
     <!-- История событий (П.22) -->
     <div class="card" style="margin-bottom:16px">
-      <div class="card-head"><div class="card-title">📜 Хронология событий</div></div>
+      <div class="card-head"><div class="card-title">Хронология событий</div></div>
       <div class="card-body" style="padding:12px 16px">
         ${(() => {
           // Собираем события из доступных данных
           const events = [];
           const u = r.user || {};
-          if (u.created_at) events.push({ ts: u.created_at, icon: '👤', text: 'Зарегистрировался в боте', color: 'var(--fg-2)' });
+          if (u.created_at) events.push({ ts: u.created_at, icon: ICONS.user, text: 'Зарегистрировался в боте', color: 'var(--fg-2)' });
           for (const p of (r.payments || [])) {
             if (p.status === 'succeeded') {
-              events.push({ ts: p.paid_at || p.created_at, icon: '💳', text: `Оплата ${money(p.amount)} — ${p.months||'?'} мес / ${p.devices||'?'} уст`, color: 'var(--green,#50c878)' });
+              events.push({ ts: p.paid_at || p.created_at, icon: ICONS.creditCard, text: `Оплата ${money(p.amount)} — ${p.months||'?'} мес / ${p.devices||'?'} уст`, color: 'var(--green)' });
             } else if (p.status === 'canceled' || p.status === 'failed') {
-              events.push({ ts: p.created_at, icon: '❌', text: `Платёж не прошёл (${p.status})`, color: 'var(--red)' });
+              events.push({ ts: p.created_at, icon: ICONS.xCircle, text: `Платёж не прошёл (${p.status})`, color: 'var(--red)' });
             }
           }
           for (const s of (r.subscriptions || [])) {
-            if (s.started_at) events.push({ ts: s.started_at, icon: '🔑', text: `Подписка выдана — ${s.devices} уст`, color: 'var(--accent)' });
+            if (s.started_at) events.push({ ts: s.started_at, icon: ICONS.key, text: `Подписка выдана — ${s.devices} уст`, color: 'var(--accent)' });
           }
           const devs = (r.devices || []).slice(0, 5);
           for (const d of devs) {
-            if (d.connected_at) events.push({ ts: d.connected_at, icon: d.device_type==='ios'?'🍏':d.device_type==='android'?'🤖':'💻', text: `Устройство добавлено: ${esc(d.device_name || d.device_type || '?')}`, color: 'var(--fg-2)' });
+            if (d.connected_at) events.push({ ts: d.connected_at, icon: d.device_type==='ios'?ICONS.apple:d.device_type==='android'?ICONS.android:ICONS.laptop, text: `Устройство добавлено: ${esc(d.device_name || d.device_type || '?')}`, color: 'var(--fg-2)' });
           }
           events.sort((a, b) => new Date(b.ts) - new Date(a.ts));
           if (!events.length) return '<div class="muted" style="text-align:center;padding:8px">Нет событий</div>';
           return events.slice(0, 20).map(ev => `
             <div style="display:flex;align-items:flex-start;gap:10px;padding:5px 0;border-bottom:1px solid var(--bg-3)">
-              <span style="font-size:14px;min-width:18px">${ev.icon}</span>
+              <span style="min-width:18px;display:inline-flex;color:${ev.color}">${ev.icon}</span>
               <div style="flex:1;min-width:0">
                 <div style="font-size:12px;color:${ev.color}">${ev.text}</div>
                 <div style="font-size:11px;color:var(--fg-3)">${fmtDateTime(ev.ts)}</div>
@@ -349,17 +357,17 @@ function renderAuditReport(r, host) {
     runAudit();
   });
 
-  // Кнопки 🔧 Починить
+  // Кнопки «Починить»
   host.querySelectorAll('.aud-fix-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       const uid = btn.dataset.uid;
       const srvId = btn.dataset.srvid;
-      btn.disabled = true; btn.textContent = '⏳';
+      btn.disabled = true; btn.textContent = '…';
       try {
         const resp = await proxy(`/admin-api/user_fix/${uid}/${srvId}`, { method: 'POST' });
         if (resp.success) {
           toast(resp.message || 'Готово', 'success');
-          btn.textContent = '✓ Починено';
+          btn.textContent = 'Починено';
           btn.className = btn.className.replace('btn-primary', 'btn-success');
           // Перепроверяем через 2 секунды
           setTimeout(() => {
@@ -369,11 +377,11 @@ function renderAuditReport(r, host) {
           }, 2000);
         } else {
           toast(resp.error || 'Ошибка', 'error');
-          btn.disabled = false; btn.textContent = '🔧 Починить';
+          btn.disabled = false; btn.textContent = 'Починить';
         }
       } catch(e) {
         toast('Ошибка: ' + e.message, 'error');
-        btn.disabled = false; btn.textContent = '🔧 Починить';
+        btn.disabled = false; btn.textContent = 'Починить';
       }
     });
   });
@@ -385,7 +393,7 @@ function renderAuditReport(r, host) {
       const devId = btn.dataset.devid;
       const devName = btn.dataset.devname;
       if (!await showConfirm({ title: 'Удалить устройство', message: `Удалить устройство «${devName}» из подписки пользователя?\nПользователь сможет добавить его снова при следующем подключении.`, okText: 'Удалить', danger: true })) return;
-      btn.disabled = true; btn.textContent = '⏳';
+      btn.disabled = true; btn.textContent = '…';
       try {
         const resp = await proxy(`/admin-api/user_devices/${uid}/${devId}`, { method: 'DELETE' });
         if (resp.success) {
@@ -420,12 +428,12 @@ async function renderWatchlist() {
   host.innerHTML = `
     <div class="page-header">
       <div>
-        <div class="page-title">⭐ VIP-мониторинг</div>
+        <div class="page-title">VIP-мониторинг</div>
         <div class="page-sub">Автоматическая проверка важных пользователей каждые 5 минут</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center">
         <span class="live-dot" id="wlLastTs">${_wl.lastTs?'обновлено '+new Date(_wl.lastTs).toLocaleTimeString('ru-RU'):'—'}</span>
-        <button class="btn btn-ghost btn-sm" id="wlRefreshBtn">↻ Обновить сейчас</button>
+        <button class="btn btn-ghost btn-sm" id="wlRefreshBtn">${ICONS.refresh} Обновить сейчас</button>
         <button class="btn btn-primary btn-sm" id="wlAddBtn">+ Добавить</button>
       </div>
     </div>
@@ -477,7 +485,7 @@ async function loadWatchlistAudit(showSpinner) {
   if (_wl.polling) return;
   _wl.polling = true;
   const btn = $('#wlRefreshBtn');
-  if (btn) { btn.disabled=true; btn.textContent='⏳'; }
+  if (btn) { btn.disabled=true; btn.textContent='…'; }
   try {
     const resp = await proxy('/admin-api/watchlist_batch_audit');
     if (resp.success) {
@@ -490,7 +498,7 @@ async function loadWatchlistAudit(showSpinner) {
   } catch(e) { console.warn('batch_audit error:', e); }
   finally {
     _wl.polling = false;
-    if (btn) { btn.disabled=false; btn.textContent='↻ Обновить сейчас'; }
+    if (btn) { btn.disabled=false; btn.textContent='Обновить сейчас'; }
   }
 }
 
@@ -499,7 +507,7 @@ function renderWatchlistContent() {
   if (!host) return;
   if (_wl.list.length === 0) {
     host.innerHTML = `<div class="empty" style="padding:40px 0;text-align:center">
-      <div style="font-size:32px;margin-bottom:12px">⭐</div>
+      <div style="display:flex;justify-content:center;margin-bottom:12px;opacity:.5">${ICONS.star.replace('width="13" height="13"', 'width="32" height="32"')}</div>
       <div class="title" style="font-size:14px">Список пуст</div>
       <div class="sub" style="font-size:12px">Добавьте важных пользователей через кнопку «+ Добавить»</div>
     </div>`;
@@ -510,9 +518,9 @@ function renderWatchlistContent() {
   host.innerHTML = `
     <div class="kpi-grid" style="margin-bottom:16px">
       <div class="kpi"><div class="kpi-head"><span class="kpi-label">Всего</span></div><div class="kpi-value num">${_wl.list.length}</div></div>
-      <div class="kpi"><div class="kpi-head"><span class="kpi-label">✓ OK</span></div><div class="kpi-value num" style="color:var(--green,#50c878)">${counts.ok}</div></div>
-      <div class="kpi"><div class="kpi-head"><span class="kpi-label">⚠ Внимание</span></div><div class="kpi-value num" style="color:#f5a623">${counts.warn}</div></div>
-      <div class="kpi"><div class="kpi-head"><span class="kpi-label">✕ Проблема</span></div><div class="kpi-value num" style="color:var(--red)">${counts.error}</div></div>
+      <div class="kpi"><div class="kpi-head"><span class="kpi-label">OK</span></div><div class="kpi-value num" style="color:var(--green)">${counts.ok}</div></div>
+      <div class="kpi"><div class="kpi-head"><span class="kpi-label">Внимание</span></div><div class="kpi-value num" style="color:var(--yellow)">${counts.warn}</div></div>
+      <div class="kpi"><div class="kpi-head"><span class="kpi-label">Проблема</span></div><div class="kpi-value num" style="color:var(--red)">${counts.error}</div></div>
     </div>
     <div class="wl-grid">
       ${_wl.list.map(item => {
@@ -541,7 +549,7 @@ function renderWatchlistCard(item, res, name, u) {
   const srvOk = srvChecks.filter(c=>c.found&&c.enabled!==false&&!c.error).length;
   const srvTotal = srvChecks.length;
   const subChk = res?res.sub_url_check:null;
-  const borderColor = score==='ok'?'rgba(80,200,120,.35)':score==='warn'?'rgba(245,166,35,.35)':score==='error'?'rgba(220,80,80,.35)':'var(--border)';
+  const borderColor = score==='ok'?'color-mix(in srgb, var(--green) 35%, transparent)':score==='warn'?'color-mix(in srgb, var(--yellow) 35%, transparent)':score==='error'?'color-mix(in srgb, var(--red) 35%, transparent)':'var(--border)';
   let daysLeft=null;
   if(sub&&sub.expires_at){try{daysLeft=Math.floor((new Date(sub.expires_at)-Date.now())/86400000);}catch(_){}}
   return `<div class="wl-card" style="border-color:${borderColor}">
@@ -555,7 +563,7 @@ function renderWatchlistCard(item, res, name, u) {
       </div>
       <div style="display:flex;gap:4px;align-items:center">
         ${_auditScoreBadge(score)}
-        <button class="btn btn-ghost btn-sm" data-act="wl-audit" data-uid="${uid}" title="Детальный аудит">🔍</button>
+        <button class="btn btn-ghost btn-sm" data-act="wl-audit" data-uid="${uid}" title="Детальный аудит">${ICONS.stethoscope}</button>
         <button class="btn btn-ghost btn-sm" data-act="wl-remove" data-uid="${uid}" title="Удалить" style="color:var(--fg-3)">✕</button>
       </div>
     </div>
@@ -567,7 +575,7 @@ function renderWatchlistCard(item, res, name, u) {
     </div>
     <div class="wl-card-foot">
       ${res?`<span style="font-size:10px;color:var(--fg-3)">проверено ${new Date(res.ts).toLocaleTimeString('ru-RU')}</span>`:'<span style="font-size:10px;color:var(--fg-3)">ожидание…</span>'}
-      <button class="btn btn-ghost btn-sm" data-act="wl-grant" data-uid="${uid}">📅 Продлить</button>
+      <button class="btn btn-ghost btn-sm" data-act="wl-grant" data-uid="${uid}">${ICONS.calendar} Продлить</button>
     </div>
   </div>`;
 }
@@ -577,7 +585,7 @@ async function wlAddUser() {
   const uid=parseInt(raw.trim(),10);
   if(!uid||isNaN(uid)){toast('Введите Telegram ID','error');return;}
   const btn=$('#wlAddConfirmBtn');
-  btn.disabled=true;btn.textContent='⏳';
+  btn.disabled=true;btn.textContent='…';
   try {
     const resp=await proxy('/admin-api/watchlist',{method:'POST',body:JSON.stringify({user_id:uid})});
     if(resp.success){toast('Добавлен в watchlist','success');$('#wlAddBlock').style.display='none';$('#wlUidInput').value='';await loadWatchlistItems();await loadWatchlistAudit(false);}
@@ -636,9 +644,8 @@ function wlStartAutoRefresh() {
     .wl-row:last-child{border-bottom:none}
     .wl-k{font-size:11px;color:var(--fg-3)}
     .wl-v{font-size:12px}
-    .wl-issues{margin-top:8px;padding:6px 8px;background:rgba(220,80,80,.08);border-radius:6px}
+    .wl-issues{margin-top:8px;padding:6px 8px;background:var(--red-dim);border-radius:6px}
     .wl-issues .aud-issue{border-bottom:none;padding:1px 0}
-    .tag-yellow{background:rgba(245,166,35,.18);color:#f5a623;border:1px solid rgba(245,166,35,.35)}
   `;
   document.head.appendChild(style);
 })();

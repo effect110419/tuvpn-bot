@@ -12,20 +12,22 @@ const _blk = {
   polling: null,
 };
 
+// label — сырой HTML (иконка + текст), безопасно: подставляется без esc() в единственном месте (таблица ниже)
 const _BLK_STATUS = {
-  blocked:     { label: '🚫 Заблокировал бота', cls: 'blk-tag-red' },
-  deactivated: { label: '👻 Аккаунт удалён',    cls: 'blk-tag-gray' },
-  no_chat:     { label: '❔ Чат не найден',      cls: 'blk-tag-gray' },
-  ok:          { label: '✅ Доступен',           cls: 'blk-tag-green' },
-  unknown:     { label: '⚠️ Не удалось проверить', cls: 'blk-tag-yellow' },
+  blocked:     { label: `${ICONS.ban} Заблокировал бота`, cls: 'blk-tag-red' },
+  deactivated: { label: `${ICONS.ghost} Аккаунт удалён`,    cls: 'blk-tag-gray' },
+  no_chat:     { label: `${ICONS.helpCircle} Чат не найден`,      cls: 'blk-tag-gray' },
+  ok:          { label: `${ICONS.check} Доступен`,           cls: 'blk-tag-green' },
+  unknown:     { label: `${ICONS.alertTriangle} Не удалось проверить`, cls: 'blk-tag-yellow' },
 };
 
+// Используется и как HTML (без esc), и как чистый текст (esc в skipReason) — держим plain text
 const _BLK_BLOCKERS = {
-  active_sub:    '🟢 Активная подписка',
-  recent_device: '📱 Устройство активно за 7 дней',
-  watchlist:     '⭐ В VIP-watchlist',
-  admin:         '🛡 Администратор',
-  superadmin:    '👑 Суперадмин',
+  active_sub:    'Активная подписка',
+  recent_device: 'Устройство активно за 7 дней',
+  watchlist:     'В VIP-watchlist',
+  admin:         'Администратор',
+  superadmin:    'Суперадмин',
 };
 
 /* ── страница ─────────────────────────────────────────────────────── */
@@ -35,7 +37,7 @@ function renderBlocked() {
   host.innerHTML = `
     <div class="page-header">
       <div>
-        <div class="page-title">🚫 Заблокировавшие бота</div>
+        <div class="page-title">Заблокировавшие бота</div>
         <div class="page-sub">Тихая проверка через chat action — пользователи не получают сообщений и не видят проверку. Очистка удаляет пользователя полностью: со всех VPN-серверов и из всех таблиц БД.</div>
       </div>
     </div>
@@ -96,7 +98,7 @@ async function blkStartCheck() {
   }
   const btn = $('#blkCheckBtn');
   btn.disabled = true;
-  btn.textContent = '⏳ Проверяем…';
+  btn.textContent = 'Проверяем…';
   try {
     const resp = await proxy('/admin-api/blocked/check', { method: 'POST', body: JSON.stringify(body) });
     if (!resp.success) throw new Error(resp.error || 'unknown');
@@ -167,11 +169,11 @@ function blkRenderSummary() {
   el.innerHTML = `
     <div class="card" style="margin-bottom:16px"><div class="card-body" style="padding:14px 16px">
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-        ${chip('✅ Доступны', s.ok, 'blk-tag-green')}
-        ${chip('🚫 Заблокировали', s.blocked, 'blk-tag-red')}
-        ${chip('👻 Аккаунт удалён', s.deactivated, 'blk-tag-gray')}
-        ${chip('❔ Чат не найден', s.no_chat, 'blk-tag-gray')}
-        ${chip('⚠️ Не проверились', s.unknown, 'blk-tag-yellow')}
+        ${chip(`${ICONS.check} Доступны`, s.ok, 'blk-tag-green')}
+        ${chip(`${ICONS.ban} Заблокировали`, s.blocked, 'blk-tag-red')}
+        ${chip(`${ICONS.ghost} Аккаунт удалён`, s.deactivated, 'blk-tag-gray')}
+        ${chip(`${ICONS.helpCircle} Чат не найден`, s.no_chat, 'blk-tag-gray')}
+        ${chip(`${ICONS.alertTriangle} Не проверились`, s.unknown, 'blk-tag-yellow')}
         <span style="margin-left:auto;font-size:11px;color:var(--fg-3)">
           проверено: ${m.total_checked || 0} · ${m.checked_at ? new Date(m.checked_at).toLocaleString('ru-RU') : '—'}
         </span>
@@ -186,7 +188,7 @@ function blkRenderTable() {
   const rows = _blk.rows;
   if (!rows.length) {
     el.innerHTML = _blk.meta.checked_at
-      ? `<div class="card"><div class="card-body" style="padding:16px;color:var(--fg-2)">🎉 Недостижимых пользователей не найдено — чистить нечего.</div></div>`
+      ? `<div class="card"><div class="card-body" style="padding:16px;color:var(--fg-2);display:flex;align-items:center;gap:6px">${ICONS.check} Недостижимых пользователей не найдено — чистить нечего.</div></div>`
       : '';
     return;
   }
@@ -217,8 +219,8 @@ function blkRenderTable() {
                   <div class="mono" style="font-size:11px;color:var(--fg-3)">${r.user_id}${r.username ? ' · @' + esc(r.username) : ''}</div>
                 </td>
                 <td><span class="blk-chip ${st.cls}">${st.label}</span></td>
-                <td>${r.paid_total ? `<b>${r.paid_total} ₽</b> 💰` : '<span style="color:var(--fg-3)">—</span>'}</td>
-                <td>${r.sub_status === 'active' ? '🟢 активна' : (r.sub_status === 'expired' ? '⏳ истекла ' + fmtDate(r.sub_expires) : '—')}</td>
+                <td>${r.paid_total ? `<b>${r.paid_total} ₽</b>` : '<span style="color:var(--fg-3)">—</span>'}</td>
+                <td>${r.sub_status === 'active' ? '<span class="tag tag-green">активна</span>' : (r.sub_status === 'expired' ? 'истекла ' + fmtDate(r.sub_expires) : '—')}</td>
                 <td>${r.last_device_seen ? fmtDate(r.last_device_seen) : '—'}</td>
                 <td>${fmtDate(r.registered_at)}</td>
                 <td>${blockers || '<span style="color:var(--green);font-size:11px">можно удалить</span>'}</td>
@@ -241,7 +243,7 @@ function blkRenderTable() {
           Удалить и историю платежей (по умолчанию платежи сохраняются для финансовой отчётности)
         </label>
         <div style="display:flex;align-items:center;gap:12px">
-          <button class="btn btn-danger" id="blkCleanupBtn">🗑 Полностью удалить выбранных (<span id="blkSelCount">0</span>)</button>
+          <button class="btn btn-danger" id="blkCleanupBtn">${ICONS.trash} Полностью удалить выбранных (<span id="blkSelCount">0</span>)</button>
           <div id="blkCleanupProgress" style="display:none;flex:1">
             <div class="blk-progress"><div class="blk-progress-fill" id="blkCleanFill" style="width:0%"></div></div>
             <div class="blk-progress-txt" id="blkCleanTxt">0 / 0</div>
@@ -321,9 +323,9 @@ function blkShowCleanupReport(j) {
   el.innerHTML = `
     <div style="font-size:12px">
       <div style="margin-bottom:6px"><b>Отчёт:</b> удалено ${j.deleted_count || 0} · пропущено ${j.skipped_count || 0} · ошибок ${j.errors_count || 0}</div>
-      ${(j.skipped || []).map(r => `<div class="blk-report-row">⏭ ${r.user_id} — ${skipReason(r)}</div>`).join('')}
-      ${(j.errors || []).map(r => `<div class="blk-report-row" style="color:var(--red)">⚠ ${r.user_id} — ${esc((r.errors || []).join('; '))}</div>`).join('')}
-      ${(j.deleted || []).map(r => `<div class="blk-report-row" style="color:var(--fg-3)">🗑 ${r.user_id} — удалён полностью</div>`).join('')}
+      ${(j.skipped || []).map(r => `<div class="blk-report-row">${r.user_id} — пропущен: ${skipReason(r)}</div>`).join('')}
+      ${(j.errors || []).map(r => `<div class="blk-report-row" style="color:var(--red)">${ICONS.alertTriangle} ${r.user_id} — ${esc((r.errors || []).join('; '))}</div>`).join('')}
+      ${(j.deleted || []).map(r => `<div class="blk-report-row" style="color:var(--fg-3)">${ICONS.trash} ${r.user_id} — удалён полностью</div>`).join('')}
     </div>
   `;
 }
@@ -344,16 +346,17 @@ function blkShowCleanupReport(j) {
 (function () {
   const style = document.createElement('style');
   style.textContent = `
-    .blk-chip{display:inline-block;padding:2px 8px;border-radius:20px;font-size:11px;background:var(--bg-3);border:1px solid var(--border)}
-    .blk-tag-red{background:rgba(220,80,80,.12);color:#e05c5c;border-color:rgba(220,80,80,.3)}
-    .blk-tag-green{background:rgba(80,200,120,.12);color:#4fc07a;border-color:rgba(80,200,120,.3)}
+    .blk-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:20px;font-size:11px;background:var(--bg-3);border:1px solid var(--border)}
+    .blk-chip svg{flex-shrink:0}
+    .blk-tag-red{background:var(--red-dim);color:var(--red);border-color:color-mix(in srgb, var(--red) 30%, transparent)}
+    .blk-tag-green{background:var(--green-dim);color:var(--green);border-color:color-mix(in srgb, var(--green) 30%, transparent)}
     .blk-tag-gray{background:var(--bg-3);color:var(--fg-2)}
-    .blk-tag-yellow{background:rgba(245,166,35,.14);color:#f5a623;border-color:rgba(245,166,35,.3)}
+    .blk-tag-yellow{background:var(--yellow-dim);color:var(--yellow);border-color:color-mix(in srgb, var(--yellow) 30%, transparent)}
     .blk-row-protected{opacity:.55}
     .blk-progress{height:6px;background:var(--bg-3);border-radius:3px;overflow:hidden}
     .blk-progress-fill{height:100%;background:var(--accent);border-radius:3px;transition:width .4s}
     .blk-progress-txt{font-size:11px;color:var(--fg-3);margin-top:4px}
-    .blk-report-row{padding:2px 0;border-bottom:1px solid var(--border);font-family:monospace;font-size:11px}
+    .blk-report-row{padding:2px 0;border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px}
     .blk-report-row:last-child{border-bottom:none}
   `;
   document.head.appendChild(style);

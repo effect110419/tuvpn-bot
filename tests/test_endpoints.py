@@ -172,3 +172,22 @@ def test_cors_header_absent_for_unknown_origin(client, login_as, proxy):
     proxy.sb.table.return_value.select.return_value.order.return_value.execute.return_value = db_result([])
     r = client.get("/admin-api/servers", headers=headers)
     assert "Access-Control-Allow-Origin" not in r.headers
+
+
+# ───────────────────────── my-permissions / sections (Этап 4) ─────────────────────────
+
+def test_my_permissions_sections_not_empty(client, login_as, proxy):
+    """Регрессия: sections раньше был {} всегда — экран редактора ролей (buildPermissionsUI
+    в app.js) не показывал ни одного чекбокса. PERMISSION_SECTIONS должен покрывать
+    все права из ALL_PERMISSIONS."""
+    headers = _as_superadmin(proxy, login_as)
+    r = client.get("/admin-api/my-permissions", headers=headers)
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["sections"], "sections не должен быть пустым"
+    covered = set()
+    for sec in body["sections"].values():
+        if sec.get("view_perm"):
+            covered.add(sec["view_perm"])
+        covered.update(sec.get("actions", {}).keys())
+    assert covered == set(proxy.ALL_PERMISSIONS), f"не покрыты: {set(proxy.ALL_PERMISSIONS) - covered}"
