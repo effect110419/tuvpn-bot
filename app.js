@@ -285,6 +285,19 @@ function flagIcon(countryCode, label) {
   return `<span class="fi fi-${code}" title="${esc(label || '')}"></span>`;
 }
 
+/* ===================== ТЕМА (светлая/тёмная) =====================
+   Применяется синхронно до рендера в <head> (см. index.html) — здесь
+   только переключение и сохранение выбора. */
+const THEME_KEY = 'tuvpn_theme';
+function currentTheme() { return document.documentElement.getAttribute('data-theme') || 'dark'; }
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  try { localStorage.setItem(THEME_KEY, theme); } catch (e) {}
+  const metaColor = $('meta[name="theme-color"]');
+  if (metaColor) metaColor.content = theme === 'light' ? '#f3f4f8' : '#12141d';
+}
+function toggleTheme() { applyTheme(currentTheme() === 'light' ? 'dark' : 'light'); }
+
 const num = n => (n == null ? '—' : Number(n).toLocaleString('ru-RU'));
 const money = n => (n == null ? '—' : Number(n).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₽');
 
@@ -1521,6 +1534,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#logoutBtn').addEventListener('click', doLogout);
   $('#quickGrantBtn').addEventListener('click', () => { $('#grantUid').value = ''; $('#grantUserHint').textContent = 'Пользователь должен сначала запустить бот.'; openModal('grantModal'); });
   $('#cmdTrigger').addEventListener('click', openCmd);
+  $('#themeToggleBtn').addEventListener('click', toggleTheme);
 
   // Колокольчик алертов
   const bellBtn = $('#bellBtn');
