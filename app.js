@@ -6,6 +6,35 @@
 /* ===================== CONFIG ===================== */
 const PROXY_URL = 'https://admin.tuvpn.ru';
 const PAGE_SIZE = 50;
+
+/* ---- Сетевой уровень: автоповтор при разовом сетевом сбое (нестабильный wifi,
+   краткая недоступность сервера) + понятное сообщение вместо технического
+   "Failed to fetch". Патчим fetch целиком, один раз — работает сразу для
+   proxy()/sbGet()/sbInsert()/sbUpdate()/sbDelete() и всех прямых fetch() по
+   коду (включая audit_frontend.js/blocked_frontend.js), без правки каждого
+   места вызова по отдельности. HTTP-ошибки (404/500/...) сюда не попадают —
+   fetch() их не отклоняет, они приходят обычным response. */
+(function patchFetchWithRetry() {
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async function(input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (!url.includes('/admin-api/') && !url.includes('/sub/')) return nativeFetch(input, init);
+    try {
+      return await nativeFetch(input, init);
+    } catch (e1) {
+      await new Promise(res => setTimeout(res, 500));
+      try {
+        return await nativeFetch(input, init);
+      } catch (e2) {
+        const err = new Error('Нет соединения с сервером. Проверьте интернет и попробуйте ещё раз.');
+        err.isNetworkError = true;
+        err.cause = e2;
+        throw err;
+      }
+    }
+  };
+})();
+
 /* ===================== STATE ===================== */
 const state = {
   myPermissions: [],
@@ -341,6 +370,61 @@ function referralScore(r) {
   return (paid * 1000) + (conversion * 100) + (brought * 0.1);
 }
 
+/* ---- Контекст последнего действия пользователя — чтобы тост знал, рядом
+   с чем его показать (клик по кнопке/ссылке, либо Enter в активном поле). ---- */
+let _lastInteractedEl = null;
+let _lastInteractedAt = 0;
+document.addEventListener('click', e => {
+  const el = e.target.closest('button, .btn, .icon-btn, [data-act], a, .nav-item, .aud-fix-btn, label.perm-check, .seg button');
+  if (el) { _lastInteractedEl = el; _lastInteractedAt = Date.now(); }
+}, true);
+
+function _resolveToastAnchor(explicit) {
+  const stillVisible = (el) => {
+    if (!el || !document.body.contains(el)) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 || r.height > 0;
+  };
+  if (stillVisible(explicit)) return explicit;
+  if (stillVisible(_lastInteractedEl) && (Date.now() - _lastInteractedAt) < 4000) return _lastInteractedEl;
+  const af = document.activeElement;
+  if (af && af !== document.body && stillVisible(af)) return af;
+  return null;
+}
+
+// Несколько тостов у одного и того же якоря (быстрые повторные клики) не должны
+// ложиться друг на друга — складываем их в стопку с отступом.
+const _anchoredStack = new WeakMap(); // anchor -> [toast elements], в порядке появления
+
+function _positionToastNear(el, anchor) {
+  const r = anchor.getBoundingClientRect();
+  const margin = 10;
+  const stack = (_anchoredStack.get(anchor) || []).filter(t => document.body.contains(t));
+  const stackOffset = stack.reduce((sum, t) => sum + t.offsetHeight + 6, 0);
+  let placement = 'below';
+  let top = r.bottom + margin + stackOffset;
+  if (top + el.offsetHeight > window.innerHeight - 10) {
+    placement = 'above';
+    top = r.top - el.offsetHeight - margin - stackOffset;
+  }
+  top = Math.max(10, top);
+  let left = r.left + r.width / 2 - el.offsetWidth / 2;
+  left = Math.max(10, Math.min(left, window.innerWidth - el.offsetWidth - 10));
+  const arrowLeft = Math.min(Math.max(r.left + r.width / 2 - left, 18), el.offsetWidth - 18);
+  el.style.top = top + 'px';
+  el.style.left = left + 'px';
+  el.style.setProperty('--arrow-left', arrowLeft + 'px');
+  el.classList.add('toast-' + placement);
+  stack.push(el);
+  _anchoredStack.set(anchor, stack);
+}
+
+function _pulseAnchor(anchor, type) {
+  const cls = 'toast-pulse-' + (type === 'error' ? 'err' : type === 'warning' ? 'warn' : 'ok');
+  anchor.classList.add(cls);
+  setTimeout(() => anchor.classList.remove(cls), 850);
+}
+
 function toast(msg, type = 'success', opts = {}) {
   const id = ++toastSeq;
   const ico = type === 'success' ? ICONS.check
@@ -354,8 +438,27 @@ function toast(msg, type = 'success', opts = {}) {
     undoHtml = `<button class="undo" data-undo="${id}">Отменить</button>`;
   }
   el.innerHTML = `<span class="ico">${ico}</span><span class="text">${esc(msg)}</span>${undoHtml}`;
-  $('#toastWrap').appendChild(el);
-  const remove = () => { el.style.transition = 'opacity .2s, transform .2s'; el.style.opacity = '0'; el.style.transform = 'translateX(20px)'; setTimeout(() => el.remove(), 250); };
+
+  const anchor = _resolveToastAnchor(opts.anchor);
+  let remove;
+  if (anchor) {
+    el.classList.add('toast-anchored');
+    document.body.appendChild(el);
+    _positionToastNear(el, anchor);
+    requestAnimationFrame(() => el.classList.add('toast-visible'));
+    _pulseAnchor(anchor, type);
+    const onScroll = () => remove();
+    window.addEventListener('scroll', onScroll, { capture: true, once: true, passive: true });
+    remove = () => {
+      window.removeEventListener('scroll', onScroll, { capture: true });
+      el.classList.remove('toast-visible');
+      setTimeout(() => el.remove(), 180);
+    };
+  } else {
+    $('#toastWrap').appendChild(el);
+    remove = () => { el.style.transition = 'opacity .2s, transform .2s'; el.style.opacity = '0'; el.style.transform = 'translateX(20px)'; setTimeout(() => el.remove(), 250); };
+  }
+
   if (opts.undo) {
     el.querySelector('.undo').addEventListener('click', () => { opts.undo(); remove(); });
   }
@@ -368,6 +471,20 @@ function toast(msg, type = 'success', opts = {}) {
 // Frontend больше не ходит в Supabase напрямую. Все запросы идут через
 // backend /admin-api/db/<table>/, защищённый cookie + admin whitelist.
 
+// Безопасный разбор ответа: nginx на 429 (лимит запросов) и некоторые
+// сетевые сбои отдают HTML/пустое тело, а не JSON — r.json() на таком
+// падает с мутной "Unexpected token..." вместо понятной причины.
+async function _safeJson(r) {
+  if (r.status === 429) {
+    return { success: false, error: 'Слишком много запросов подряд — подождите пару секунд и повторите.' };
+  }
+  try {
+    return await r.json();
+  } catch (e) {
+    return { success: false, error: `Сервер ответил некорректно (HTTP ${r.status})` };
+  }
+}
+
 async function sbGet(table, query = '') {
   const url = `${PROXY_URL}/admin-api/db/${table}${query ? '?' + query : ''}`;
   const r = await fetch(url, {
@@ -378,7 +495,7 @@ async function sbGet(table, query = '') {
     showLogin();
     return [];
   }
-  const body = await r.json();
+  const body = await _safeJson(r);
   if (!body.success) {
     console.error(`sbGet(${table}) failed:`, body);
     return [];
@@ -394,7 +511,7 @@ async function sbInsert(table, data) {
     body: JSON.stringify(data),
   });
   if (r.status === 401) { showLogin(); return null; }
-  const body = await r.json();
+  const body = await _safeJson(r);
   if (!body.success) {
     console.error(`sbInsert(${table}) failed:`, body);
     return null;
@@ -410,7 +527,7 @@ async function sbUpdate(table, filter, data) {
     body: JSON.stringify(data),
   });
   if (r.status === 401) { showLogin(); return null; }
-  const body = await r.json();
+  const body = await _safeJson(r);
   if (!body.success) {
     console.error(`sbUpdate(${table}) failed:`, body);
     return null;
@@ -425,7 +542,7 @@ async function sbDelete(table, filter) {
     headers: { 'Content-Type': 'application/json' },
   });
   if (r.status === 401) { showLogin(); return null; }
-  const body = await r.json();
+  const body = await _safeJson(r);
   if (!body.success) {
     console.error(`sbDelete(${table}) failed:`, body);
     return null;
@@ -445,7 +562,7 @@ async function proxy(path, opts = {}) {
     showLogin();
     return { success: false, error: 'unauthorized' };
   }
-  return r.json();
+  return _safeJson(r);
 }
 
 /* ===================== AUTH (OTP) ===================== */
@@ -491,6 +608,8 @@ async function requestOTPCode() {
       return;
     }
     _otpTgId = parseInt(tgId, 10);
+    saveRecentLogin(_otpTgId);
+    hideLoginSuggest();
     $('#loginStep1').style.display = 'none';
     $('#loginStep2').style.display = 'block';
     const ci = $('#loginCodeInput');
@@ -536,6 +655,56 @@ async function verifyOTPCode() {
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Войти'; }
   }
+}
+
+/* ---- Недавние логины (подсказка на экране входа) ---- */
+const LOGIN_HISTORY_KEY = 'tuvpn_admin_recent_logins';
+
+function getRecentLogins() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LOGIN_HISTORY_KEY));
+    return Array.isArray(raw) ? raw.filter(x => typeof x === 'string') : [];
+  } catch (e) { return []; }
+}
+
+function saveRecentLogin(tgId) {
+  try {
+    const id = String(tgId);
+    let list = getRecentLogins().filter(x => x !== id);
+    list.unshift(id);
+    localStorage.setItem(LOGIN_HISTORY_KEY, JSON.stringify(list.slice(0, 6)));
+  } catch (e) {}
+}
+
+function removeRecentLogin(tgId) {
+  try {
+    const list = getRecentLogins().filter(x => x !== String(tgId));
+    localStorage.setItem(LOGIN_HISTORY_KEY, JSON.stringify(list));
+  } catch (e) {}
+}
+
+function renderLoginSuggest() {
+  const box = $('#loginTgSuggest');
+  const inp = $('#loginTgIdInput');
+  if (!box || !inp) return;
+  const q = inp.value.trim();
+  const list = getRecentLogins().filter(x => !q || x.startsWith(q));
+  if (!list.length) { hideLoginSuggest(); return; }
+  box.innerHTML = list.map(id => `
+    <div class="login-suggest-item" data-id="${id}">
+      <span class="login-suggest-id">${esc(id)}</span>
+      <span class="login-suggest-remove" data-remove="${id}" title="Убрать из списка">✕</span>
+    </div>`).join('');
+  box.hidden = false;
+  const step1 = $('#loginStep1');
+  if (step1) step1.classList.add('suggest-open');
+}
+
+function hideLoginSuggest() {
+  const box = $('#loginTgSuggest');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+  const step1 = $('#loginStep1');
+  if (step1) step1.classList.remove('suggest-open');
 }
 
 function goLoginStep1() {
@@ -602,7 +771,7 @@ function showLogin() {
   $('#loginScreen').style.display = 'flex';
   $('#loginScreen').classList.add('show');
   $('#app').style.display = 'none';
-  cancelTgLogin();
+  goLoginStep1();
 }
 
 
@@ -636,67 +805,6 @@ const PERMISSION_LABELS = {
 
 
 
-
-
-
-
-
-
-function editAdminPerms(userId) {
-  const admin = state.adminUsers.find(a=>a.user_id===userId);
-  if (!admin) return;
-  const rolePerms = state.adminRoles.find(r=>r.id===admin.role_id)?.permissions || [];
-  const added = admin.added_permissions || [];
-  const removed = admin.removed_permissions || [];
-
-  let groupsHtml = '';
-  for (const [groupName, perms] of Object.entries(PERM_GROUPS)) {
-    groupsHtml += `<div class="perm-group"><div class="perm-group-title">${groupName}</div><div class="perm-checkboxes">`;
-    for (const perm of perms) {
-      const fromRole = rolePerms.includes(perm);
-      const isAdded = added.includes(perm);
-      const isRemoved = removed.includes(perm);
-      const effective = (fromRole && !isRemoved) || isAdded;
-      const label = PERMISSION_LABELS[perm]||perm;
-      const hint = fromRole ? ' (из роли)' : '';
-      groupsHtml += `<label class="perm-check ${fromRole?'from-role':''}"><input type="checkbox" value="${perm}" ${effective?'checked':''}> ${label}<span class="perm-hint">${hint}</span></label>`;
-    }
-    groupsHtml += '</div></div>';
-  }
-
-  const roleOptions = state.adminRoles.map(r =>
-    `<option value="${r.id}" ${r.id===admin.role_id?'selected':''}>${r.name}</option>`
-  ).join('');
-
-  showModal(`
-    <div class="modal-header">⚙️ Права: ${admin.full_name||admin.username}</div>
-    <div class="modal-body">
-      <div class="form-group">
-        <label>Роль</label>
-        <select id="admin-role-select" class="input-field">
-          <option value="">— Без роли —</option>
-          ${roleOptions}
-        </select>
-      </div>
-      <div class="form-group">
-        <label>Права (итоговые, с учётом роли и доп. прав)</label>
-        <div id="admin-perms-container">${groupsHtml}</div>
-      </div>
-      <div class="form-group">
-        <label>
-          <input type="checkbox" id="admin-active-check" ${admin.is_active?'checked':''}> Активен
-        </label>
-      </div>
-    </div>
-    <div class="modal-footer">
-      <button class="btn btn-secondary" onclick="closeModal()">Отмена</button>
-      <button class="btn btn-primary" onclick="saveAdminPerms(${userId})">Сохранить</button>
-    </div>
-  `);
-}
-
-
-// === END TG ADMIN AUTH ===
 
 /* ===================== DATA LOAD ===================== */
 async function loadAll() {
@@ -785,7 +893,7 @@ const REFRESH_TABLE_QUERY = {
 
 // Пока открыта модалка/карточка юзера — не подменяем данные под рукой у админа
 function isEditingUi() {
-  return !!(document.querySelector('.modal-bg.open') || $('#userSheet')?.classList.contains('open') || $('#cmdPalette')?.classList.contains('open'));
+  return !!(document.querySelector('.modal-bg.open') || $('#cmdPalette')?.classList.contains('open'));
 }
 
 function touchLiveDot() {
@@ -1061,10 +1169,7 @@ function closeAnyModal() {
 }
 
 /* ===================== SHEET ===================== */
-function closeSheet() {
-  $('#sheetBg').classList.remove('open');
-  $('#userSheet').classList.remove('open');
-}
+function closeSheet() { closeModal('sheetBg'); }
 
 /* ===================== COMMAND PALETTE ===================== */
 function buildCmdItems(query = '') {
@@ -1190,7 +1295,6 @@ function bindShortcuts() {
     // ESC — close everything
     if (e.key === 'Escape') {
       if ($('#cmdPalette').classList.contains('open')) { closeCmd(); return; }
-      if ($('#userSheet').classList.contains('open')) { closeSheet(); return; }
       const openModalEl = $('.modal-bg.open');
       if (openModalEl) { openModalEl.classList.remove('open'); return; }
     }
@@ -1242,8 +1346,6 @@ function bindModalClicks() {
       if (bg) bg.classList.remove('open');
     }
   });
-  $('#sheetClose').addEventListener('click', closeSheet);
-  $('#sheetBg').addEventListener('click', closeSheet);
 }
 
 /* ===================== SPARKLINE (mini chart) ===================== */
@@ -1275,7 +1377,34 @@ document.addEventListener('DOMContentLoaded', () => {
   const _lbb = $('#loginBackBtn'); if (_lbb) _lbb.addEventListener('click', goLoginStep1);
   // Enter → submit на обоих шагах
   const _lid = $('#loginTgIdInput');
-  if (_lid) _lid.addEventListener('keydown', e => { if (e.key === 'Enter') requestOTPCode(); });
+  if (_lid) {
+    _lid.addEventListener('keydown', e => { if (e.key === 'Enter') requestOTPCode(); if (e.key === 'Escape') hideLoginSuggest(); });
+    _lid.addEventListener('focus', renderLoginSuggest);
+    _lid.addEventListener('input', renderLoginSuggest);
+  }
+  const _lsg = $('#loginTgSuggest');
+  if (_lsg) {
+    _lsg.addEventListener('mousedown', e => {
+      // mousedown, не click — чтобы сработать раньше blur инпута
+      const rm = e.target.closest('[data-remove]');
+      if (rm) {
+        e.preventDefault();
+        removeRecentLogin(rm.dataset.remove);
+        renderLoginSuggest();
+        return;
+      }
+      const item = e.target.closest('.login-suggest-item');
+      if (item) {
+        e.preventDefault();
+        if (_lid) _lid.value = item.dataset.id;
+        hideLoginSuggest();
+        requestOTPCode();
+      }
+    });
+  }
+  document.addEventListener('click', e => {
+    if (_lid && _lsg && !_lid.contains(e.target) && !_lsg.contains(e.target)) hideLoginSuggest();
+  });
   const _lci = $('#loginCodeInput');
   if (_lci) {
     _lci.addEventListener('keydown', e => { if (e.key === 'Enter') verifyOTPCode(); });
@@ -1606,19 +1735,19 @@ async function renderTodayStats() {
             <div class="today-sub">выручка ${revDelta ? `<span class="kpi-delta-sm ${deltaClass(d.revenue_today, d.revenue_yesterday)}">${revDelta}</span>` : ''}</div>
           </div>
           <div class="today-cell">
-            <div class="today-val">${d.payments_today}</div>
+            <div class="today-val">${d.payments_today || 0}</div>
             <div class="today-sub">платежей</div>
           </div>
           <div class="today-cell">
-            <div class="today-val">${d.new_users_today}</div>
+            <div class="today-val">${d.new_users_today || 0}</div>
             <div class="today-sub">новых юзеров ${usersDelta ? `<span class="kpi-delta-sm ${deltaClass(d.new_users_today, d.new_users_yesterday)}">${usersDelta}</span>` : ''}</div>
           </div>
           <div class="today-cell ${d.open_tickets > 0 ? 'today-cell-warn' : ''}">
-            <div class="today-val">${d.open_tickets}</div>
+            <div class="today-val">${d.open_tickets || 0}</div>
             <div class="today-sub">открытых тикетов</div>
           </div>
           <div class="today-cell ${d.servers_offline > 0 ? 'today-cell-err' : ''}">
-            <div class="today-val">${d.servers_offline}</div>
+            <div class="today-val">${d.servers_offline || 0}</div>
             <div class="today-sub">серверов offline</div>
           </div>
         </div>
@@ -1889,7 +2018,7 @@ function openUserSheet(uid) {
         <div class="info"><span class="info-k">Тариф</span><span class="info-v">${sub.devices} уст.</span></div>
         <div class="info"><span class="info-k">Старт</span><span class="info-v">${fmtDateTime(sub.started_at)}</span></div>
         <div class="info"><span class="info-k">Истекает</span><span class="info-v">${fmtDateTime(sub.expires_at)} <span class="muted">(${daysLeft(sub.expires_at)} дн)</span></span></div>
-        <div class="info"><span class="info-k">Ссылка</span><span class="info-v mono" style="font-size:11px">…${esc((sub.sub_url || '').slice(-32))}</span></div>
+        <div class="info"><span class="info-k">Ссылка</span><a class="info-v info-link mono" style="font-size:11px" href="${esc(sub.sub_url || '#')}" target="_blank" rel="noopener">…${esc((sub.sub_url || '').slice(-32))}</a></div>
       ` : '<div class="empty" style="padding:18px 0"><div class="title" style="font-size:13px">Активной подписки нет</div></div>'}
       <div class="flex gap-2 mt-3">
         <button class="btn btn-success btn-sm" id="sheetGrant">${ICONS.calendar} Выдать/продлить</button>
@@ -1902,7 +2031,7 @@ function openUserSheet(uid) {
       <div class="sh-sec-title">Рефералы</div>
       <div class="info"><span class="info-k">Кто пригласил</span><span class="info-v">${referrer ? esc(displayName(referrer)) : '—'}</span></div>
       <div class="info"><span class="info-k">Привёл</span><span class="info-v num">${broughtIn.length} (оплатили: ${broughtPaid})</span></div>
-      <div class="info"><span class="info-k">Реф.ссылка</span><span class="info-v mono" style="font-size:11px">t.me/MaxArtVPN_bot?start=${uid}</span></div>
+      <div class="info"><span class="info-k">Реф.ссылка</span><a class="info-v info-link mono" style="font-size:11px" href="https://t.me/MaxArtVPN_bot?start=${uid}" target="_blank" rel="noopener">t.me/MaxArtVPN_bot?start=${uid}</a></div>
     </div>
 
     ${userPays.length ? `
@@ -1940,13 +2069,20 @@ function openUserSheet(uid) {
     </div>` : ''}
   `;
 
-  $('#sheetBg').classList.add('open');
-  $('#userSheet').classList.add('open');
+  openModal('sheetBg');
 
   // Bind sheet buttons
   const grantBtn = $('#sheetGrant'); if (grantBtn) grantBtn.addEventListener('click', () => quickGrant(uid));
   const bonusBtn = $('#sheetBonus'); if (bonusBtn) bonusBtn.addEventListener('click', () => openBonusModal(uid));
   const revokeBtn = $('#sheetRevoke'); if (revokeBtn) revokeBtn.addEventListener('click', () => revokeSub(sub.id));
+  const diagBtn = $('#sheetDiagBtn');
+  if (diagBtn) diagBtn.addEventListener('click', () => {
+    closeSheet();
+    goPage('audit');
+    const inp = $('#auditUidInput');
+    if (inp) { inp.value = String(uid); }
+    if (typeof runAudit === 'function') runAudit();
+  });
 }
 
 /* =====================================================================
@@ -2339,8 +2475,7 @@ function renderPromosTable() {
 
   $$('#promosTbody [data-act="copy"]').forEach(b => b.addEventListener('click', () => {
     const code = b.closest('tr').querySelector('.mono').textContent;
-    navigator.clipboard.writeText(code);
-    toast('Скопировано: ' + code);
+    copyToClipboard(code, 'Скопировано: ' + code);
   }));
   $$('#promosTbody [data-act="edit"]').forEach(b => b.addEventListener('click', () => {
     const pid = Number(b.closest('tr').dataset.pid);
@@ -3504,9 +3639,9 @@ async function saveCampaign() {
     renderMarketing();
     
     const testUrl = `https://t.me/MaxArtVPN_bot?start=${code}`;
-    toast(`Кампания ${code} создана! Тестовая ссылка скопирована в буфер обмена`, 'success');
-    navigator.clipboard?.writeText(testUrl);
-    
+    toast(`Кампания ${code} создана!`, 'success');
+    copyToClipboard(testUrl, 'Тестовая ссылка скопирована в буфер обмена');
+
   } catch (e) {
     toast('Ошибка создания кампании: ' + e.message, 'error');
   }
@@ -3605,7 +3740,7 @@ async function showCampaignDetails(campaignCode) {
       <label class="label">UTM-ссылка для размещения</label>
       <div style="display:flex;gap:8px">
         <input class="input mono" id="cdTgLink" value="${tgLink}" readonly>
-        <button class="btn btn-ghost" onclick="navigator.clipboard?.writeText('${tgLink}');toast('Ссылка скопирована')">Копировать</button>
+        <button class="btn btn-ghost" onclick="copyToClipboard('${tgLink}', 'Ссылка скопирована')">Копировать</button>
       </div>
     </div>
     <div class="field">
@@ -3742,7 +3877,7 @@ async function loadLogs() {
       <thead><tr><th>Время</th><th>Уровень</th><th>Категория</th><th>Событие</th><th>Детали</th><th></th></tr></thead>
       <tbody>${rows}</tbody></table>`;
     $$('.btn-copy').forEach(b => b.addEventListener('click', () => {
-      copyToClipboard(b.dataset.log); toast('Скопировано');
+      copyToClipboard(b.dataset.log);
     }));
   } catch (e) {
     wrap.innerHTML = `<div class="empty-state">Ошибка загрузки логов</div>`;
@@ -3759,13 +3894,6 @@ function copyAllLogs() {
 }
 
 /* ==================== РАССЫЛКА ==================== */
-const BC_TEMPLATES = {
-  fix: "✅ Мы устранили неполадки — сервис снова работает стабильно.\n\nЕсли VPN не подключается, откройте приложение и нажмите 🔄 (обновить), затем выберите любую локацию. Спасибо за терпение! 🙌",
-  apology: "🙏 Приносим извинения за недавние перебои в работе сервиса.\n\nВ качестве компенсации мы начислили вам бонусные дни подписки. Спасибо, что остаётесь с нами!\n\nЕсли возникнут вопросы — мы всегда на связи.",
-  renew: "⏳ Ваша подписка скоро истекает.\n\nПродлите её заранее, чтобы доступ не прерывался. Telegram сейчас замедляют — с нашим VPN всё открывается без ограничений. Оформить продление можно прямо в боте.",
-  news: "📣 У нас новости!\n\nМы постоянно улучшаем сервис: добавляем серверы, повышаем стабильность и скорость. Следите за обновлениями — впереди ещё больше полезного. 🚀",
-  howto: "🛠 Если VPN не подключается:\n\n1. Откройте приложение Happ\n2. Нажмите 🔄 (обновить подписку)\n3. Выберите другую локацию\n4. Нажмите кнопку подключения\n\nЕсли не помогло — напишите в поддержку, поможем!",
-};
 const bcState = { audience: 'all', campaign: 'all', targetUserId: null };
 
 async function renderBroadcast() {
@@ -3832,7 +3960,7 @@ async function loadBroadcasts() {
         <td><span class="bc-aud-badge ${am.cls}">${esc(recipient)}</span></td>
         <td class="bc-hist-msg">${esc(previewShort)}</td>
         <td class="bc-hist-delivered">
-          <div class="bc-deliv-num">${b.sent_count}/${b.recipients_count}</div>
+          <div class="bc-deliv-num">${b.sent_count || 0}/${b.recipients_count || 0}</div>
           <div class="bc-deliv-bar"><div class="bc-deliv-fill" style="width:${deliveredPct}%"></div></div>
         </td>
         <td class="bc-hist-bonus">${b.bonus_days > 0 ? `<span class="bc-bonus-badge">+${b.bonus_days}д</span>` : '—'}</td>
@@ -3848,137 +3976,15 @@ async function loadBroadcasts() {
 }
 
 function openBroadcastModal() {
-  // переписана на новую логику v3 — просто открываем новую модалку
-  if (typeof openBroadcastForm === 'function') {
-    openBroadcastForm();
-  } else {
-    // фолбэк: открываем модалку и инициализируем
-    if (typeof bcReset === 'function') bcReset();
-    openModal('broadcastModal');
-    setTimeout(() => {
-      if (typeof bcBindModal === 'function') bcBindModal();
-      if (typeof bcOnAudChange === 'function') bcOnAudChange();
-      const r = document.querySelector('input[name="bcAud"][value="all"]');
-      if (r) r.checked = true;
-    }, 30);
-  }
+  bcReset();
+  openModal('broadcastModal');
+  setTimeout(() => {
+    bcBindModal();
+    bcOnAudChange();
+    const r = document.querySelector('input[name="bcAud"][value="all"]');
+    if (r) r.checked = true;
+  }, 30);
 }
-
-async function initBroadcastHandlers() {
-  await loadMyPermissions();
-
-  // аудитория
-  document.addEventListener('click', e => {
-    const b = e.target.closest('#bcAudience .seg-btn');
-    if (b) {
-      $$('#bcAudience .seg-btn').forEach(x => x.classList.remove('active'));
-      b.classList.add('active'); bcState.audience = b.dataset.aud;
-      const wrap = $('#bcSingleWrap');
-      if (wrap) wrap.style.display = (b.dataset.aud === 'single') ? 'block' : 'none';
-    }
-  });
-  // поиск юзера для 'конкретный'
-  document.addEventListener('input', e => {
-    if (e.target && e.target.id === 'bcUserSearch') bcRenderUserList(e.target.value);
-  });
-  document.addEventListener('click', e => {
-    const it = e.target.closest('.bc-user-item');
-    if (it) {
-      bcState.targetUserId = Number(it.dataset.uid);
-      $('#bcUserSearch').value = it.dataset.label;
-      $('#bcUserList').innerHTML = '';
-    }
-  });
-  // шаблон
-  const tpl = $('#bcTemplate');
-  if (tpl) tpl.addEventListener('change', e => {
-    const v = e.target.value;
-    if (v && BC_TEMPLATES[v]) $('#bcText').value = BC_TEMPLATES[v];
-  });
-  // бонус toggle
-  const be = $('#bcBonusEnable');
-  if (be) be.addEventListener('change', e => {
-    $('#bcBonusWrap').style.display = e.target.checked ? 'block' : 'none';
-  });
-  // предпросмотр
-  const pv = $('#bcPreviewBtn');
-  if (pv) pv.addEventListener('click', doBroadcastPreview);
-  // отправка
-  const sb_ = $('#bcSendBtn');
-  if (sb_) sb_.addEventListener('click', doBroadcastSend);
-}
-
-async function doBroadcastPreview() {
-  const text = $('#bcText').value.trim();
-  if (!text) { toast('Введите текст сообщения'); return; }
-  bcState.campaign = $('#bcCampaign').value;
-  if (bcState.audience === 'single' && !bcState.targetUserId) { toast('Выберите пользователя'); return; }
-  const bonusEnabled = $('#bcBonusEnable').checked;
-  const bonusDays = bonusEnabled ? parseInt($('#bcBonusDays').value || 0) : 0;
-  try {
-    const data = await proxy('/admin-api/broadcast/preview', {
-      method: 'POST',
-      body: JSON.stringify({ audience: bcState.audience, campaign_filter: bcState.campaign, target_user_id: bcState.targetUserId }),
-    });
-    if (!data.success) { toast('Ошибка предпросмотра'); return; }
-    const audLabel = { all: 'Все', active: 'С подпиской', inactive: 'Без подписки' };
-    $('#bcPreviewText').textContent = text;
-    $('#bcPreviewCount').textContent = data.count;
-    $('#bcPreviewAud').textContent = audLabel[bcState.audience] + (bcState.campaign !== 'all' ? ` · ${bcState.campaign}` : '');
-    if (bonusDays > 0) {
-      $('#bcPreviewBonusRow').style.display = 'flex';
-      $('#bcPreviewBonus').textContent = `+${bonusDays} дней`;
-    } else {
-      $('#bcPreviewBonusRow').style.display = 'none';
-    }
-    // сохраним для отправки
-    $('#bcSendBtn').dataset.payload = JSON.stringify({
-      audience: bcState.audience, campaign_filter: bcState.campaign,
-      message_text: text, bonus_days: bonusDays, target_user_id: bcState.targetUserId,
-    });
-    closeModal('broadcastModal');
-    openModal('broadcastPreviewModal');
-  } catch (e) { toast('Ошибка сети'); }
-}
-
-async function doBroadcastSend() {
-  const btn = $('#bcSendBtn');
-  const payload = btn.dataset.payload;
-  if (!payload) return;
-  btn.disabled = true; btn.textContent = 'Отправка...';
-  try {
-    const data = await proxy('/admin-api/broadcast/send', { method: 'POST', body: payload });
-    if (data.success) {
-      toast(`Отправлено: ${data.sent} из ${data.total}`);
-      closeModal('broadcastPreviewModal');
-      loadBroadcasts();
-    } else {
-      toast('Ошибка: ' + (data.error || 'неизвестно'));
-    }
-  } catch (e) {
-    toast('Ошибка сети при отправке');
-  } finally {
-    btn.disabled = false; btn.textContent = 'Отправить рассылку';
-  }
-}
-
-
-function bcRenderUserList(q) {
-  const box = $('#bcUserList'); if (!box) return;
-  q = (q || '').toLowerCase().trim();
-  if (!q) { box.innerHTML = ''; return; }
-  const matches = (state.users || []).filter(u => {
-    const hay = [u.username, u.first_name, u.last_name, u.user_id].filter(Boolean).join(' ').toLowerCase();
-    return hay.includes(q);
-  }).slice(0, 8);
-  box.innerHTML = matches.map(u => {
-    const name = [u.first_name, u.last_name].filter(Boolean).join(' ') || (u.username ? '@'+u.username : 'id:'+u.user_id);
-    const label = name + ' (id:' + u.user_id + ')';
-    return `<div class="bc-user-item" data-uid="${u.user_id}" data-label="${esc(label)}">${esc(label)}</div>`;
-  }).join('') || '<div class="bc-user-empty">Не найдено</div>';
-}
-
-
 
 /* ==================== МОНИТОРИНГ СЕРВЕРОВ ==================== */
 const monState = { hours: 6, server: 'all', charts: {}, timer: null };
@@ -4244,16 +4250,24 @@ function getPageHost() {
   const p = state.currentPage;
   return $('#page-' + p) || $('#content') || document.querySelector('main');
 }
-function copyToClipboard(text) {
-  if (navigator.clipboard) navigator.clipboard.writeText(text);
-  else { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
+function copyToClipboard(text, successMsg = 'Скопировано') {
+  const legacyFallback = () => {
+    try {
+      const t = document.createElement('textarea');
+      t.value = text; t.style.position = 'fixed'; t.style.opacity = '0';
+      document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove();
+      toast(successMsg, 'success');
+    } catch (e) {
+      toast('Не удалось скопировать', 'error');
+    }
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(() => toast(successMsg, 'success')).catch(legacyFallback);
+  } else {
+    legacyFallback();
+  }
 }
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
-
-// инициализация обработчиков рассылки при загрузке
-if (document.readyState !== 'loading') initBroadcastHandlers();
-else document.addEventListener('DOMContentLoaded', initBroadcastHandlers);
-
 
 
 /* === MOBILE SIDEBAR === Логика выезжающей шторки на мобилке */
@@ -4373,7 +4387,7 @@ async function loadPulse() {
         <div class="pulse-card">
           <div class="pulse-card-head">
             <span class="pulse-card-label">Конверсия 7д</span>
-            <span class="kpi-delta ${convCls}">${p.paid_users_7d}/${p.new_users_7d}</span>
+            <span class="kpi-delta ${convCls}">${p.paid_users_7d || 0}/${p.new_users_7d || 0}</span>
           </div>
           <div class="pulse-value">${p.conversion_pct || 0}%</div>
           <div class="pulse-foot">регистрация → оплата</div>
@@ -4381,7 +4395,7 @@ async function loadPulse() {
         <div class="pulse-card">
           <div class="pulse-card-head">
             <span class="pulse-card-label">Отток 7д</span>
-            <span class="kpi-delta ${churnCls}">${p.churned_count}/${p.expired_count}</span>
+            <span class="kpi-delta ${churnCls}">${p.churned_count || 0}/${p.expired_count || 0}</span>
           </div>
           <div class="pulse-value">${p.churn_pct || 0}%</div>
           <div class="pulse-foot">истекли и не продлили</div>
@@ -5168,12 +5182,6 @@ async function sendReceipt() {
 }
 
 
-/* UI-FIX: старая кнопка "Новая рассылка" вызывала openBroadcastModal — направим её на openBroadcastForm */
-if (typeof openBroadcastForm === 'function') {
-  window.openBroadcastModal = openBroadcastForm;
-}
-
-
 
 /* ===================================================================== */
 /* ============ FINANCE & ROLES ======================================== */
@@ -5212,37 +5220,6 @@ const EXPENSE_CATEGORIES = {
 // =========================================================
 
 
-function renderFinExpensesTable(catFilter) {
-  const tbody = $('#finExpensesTbody');
-  if (!tbody) return;
-  const canEdit = hasPermission('edit_finance');
-  let list = state.finance.expenses.slice();
-  if (catFilter && catFilter !== 'all') list = list.filter(e => e.category === catFilter);
-  list.sort((a, b) => (b.expense_date || '').localeCompare(a.expense_date || ''));
-
-  if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="${canEdit ? 5 : 4}"><div class="empty"><div class="title">Нет расходов</div></div></td></tr>`;
-    return;
-  }
-  tbody.innerHTML = list.map(e => {
-    const cat = EXPENSE_CATEGORIES[e.category] || { label: e.category };
-    return `<tr>
-      <td><span class="mono">${esc(e.expense_date)}</span></td>
-      <td>${cat.label}</td>
-      <td>${esc(e.description || '')}</td>
-      <td class="text-r"><span class="num" style="color:var(--red);font-weight:600">${money(e.amount)}</span></td>
-      ${canEdit ? `<td class="text-r">
-        <button class="btn btn-ghost btn-sm" data-act="ed" data-id="${e.id}">✎</button>
-        <button class="btn btn-ghost btn-sm" data-act="del" data-id="${e.id}">🗑</button>
-      </td>` : ''}
-    </tr>`;
-  }).join('');
-  $$('#finExpensesTbody [data-act="ed"]').forEach(b => b.addEventListener('click', () =>
-    openExpenseModal(state.finance.expenses.find(x => x.id == b.dataset.id))));
-  $$('#finExpensesTbody [data-act="del"]').forEach(b => b.addEventListener('click', () =>
-    confirmDeleteExpense(Number(b.dataset.id))));
-}
-
 function renderFinPlannedTable() {
   const tbody = $('#finPlannedTbody');
   if (!tbody) return;
@@ -5274,37 +5251,12 @@ function renderFinPlannedTable() {
 
 // ---- Модалки финансов ----
 
-function openExpenseModal(existing) {
-  const isEdit = !!existing;
-  $('#finExpenseModalTitle').textContent = isEdit ? 'Редактировать расход' : 'Добавить расход';
-  $('#finExpenseId').value = existing?.id || '';
-  $('#finExpenseDate').value = existing?.expense_date || new Date().toISOString().slice(0, 10);
-  $('#finExpenseCategory').value = existing?.category || 'servers';
-  $('#finExpenseDesc').value = existing?.description || '';
-  $('#finExpenseAmount').value = existing?.amount || '';
-  $('#finExpenseRecurring').checked = !!existing?.is_recurring;
-  $('#finExpensePeriod').value = existing?.recurring_period || 'monthly';
-  openModal('finExpenseModal');
-}
-
-
 async function confirmDeleteExpense(id) {
   if (!await showConfirm({ title: 'Удалить расход', message: 'Удалить расход?', okText: 'Удалить', danger: true })) return;
   const r = await fetch(`/admin-api/finance/expenses/${id}`, { method: 'DELETE' });
   if (r.ok) { toast('Удалено', 'success'); renderFinancePage(); }
   else toast('Ошибка удаления', 'error');
 }
-
-function openInvestmentModal() {
-  $('#finInvId').value = '';
-  $('#finInvName').value = '';
-  $('#finInvTgId').value = '';
-  $('#finInvAmount').value = '';
-  $('#finInvDate').value = new Date().toISOString().slice(0, 10);
-  $('#finInvNote').value = '';
-  openModal('finInvestmentModal');
-}
-
 
 function openPlannedModal() {
   $('#finPlanId').value = '';

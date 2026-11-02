@@ -3,10 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="theme-color" content="#060a14">
+<meta name="theme-color" content="#12141d">
 <title>TuVPN — Admin</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%235b8def'/%3E%3Cstop offset='100%25' stop-color='%23c084fc'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='7' fill='url(%23g)'/%3E%3Ctext x='16' y='23' text-anchor='middle' fill='white' font-family='system-ui,sans-serif' font-weight='800' font-size='19'%3ET%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="styles.css">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%237c8cff'/%3E%3Cstop offset='100%25' stop-color='%23c893ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='7' fill='url(%23g)'/%3E%3Ctext x='16' y='23' text-anchor='middle' fill='white' font-family='system-ui,sans-serif' font-weight='800' font-size='19'%3ET%3C/text%3E%3C/svg%3E">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js" defer></script>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
@@ -14,6 +13,8 @@
 <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" crossorigin="">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer crossorigin=""></script>
 <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js" defer crossorigin=""></script>
+<!-- styles.css загружается последним, чтобы наш клэй-скин Leaflet-попапов не перебивался дефолтными стилями Leaflet той же специфичности -->
+<link rel="stylesheet" href="styles.css">
 
 </head>
 <body>
@@ -29,9 +30,12 @@
     <!-- Шаг 1: ввод идентификатора -->
     <div id="loginStep1">
       <label style="display:block; font-size:12px; color:var(--fg-3); margin-bottom:6px; letter-spacing:.03em; text-transform:uppercase">Логин</label>
-      <input id="loginTgIdInput" class="input" type="text" inputmode="numeric" pattern="[0-9]*"
-             placeholder="" autocomplete="off"
-             style="width:100%; margin-bottom:10px; text-align:center; letter-spacing:.05em; font-size:16px">
+      <div class="login-input-wrap">
+        <input id="loginTgIdInput" class="input" type="text" inputmode="numeric" pattern="[0-9]*"
+               placeholder="" autocomplete="off"
+               style="width:100%; text-align:center; letter-spacing:.05em; font-size:16px">
+        <div id="loginTgSuggest" class="login-suggest" hidden></div>
+      </div>
       <button class="btn btn-primary" id="loginRequestBtn" style="width:100%">Продолжить</button>
     </div>
 
@@ -782,21 +786,26 @@
 <!-- =========================================================
      SLIDE SHEET: user detail
      ========================================================= -->
-<div class="sheet-bg" id="sheetBg"></div>
-<div class="sheet" id="userSheet">
-  <div class="sheet-head">
-    <div class="u-cell" style="flex:1">
-      <div class="u-ava" id="sheetAva" style="width:36px;height:36px;font-size:14px">U</div>
-      <div style="min-width:0">
-        <div id="sheetName" style="font-size:14.5px;font-weight:700">—</div>
-        <div class="u-handle" id="sheetIdLine">—</div>
+<div class="modal-bg" id="sheetBg">
+  <div class="modal lg" id="userSheet">
+    <div class="modal-head">
+      <div class="u-cell" style="flex:1">
+        <div class="u-ava" id="sheetAva" style="width:36px;height:36px;font-size:14px">U</div>
+        <div style="min-width:0">
+          <div id="sheetName" style="font-size:14.5px;font-weight:700">—</div>
+          <div class="u-handle" id="sheetIdLine">—</div>
+        </div>
       </div>
+      <button class="icon-btn" id="sheetClose" data-close title="Закрыть">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
     </div>
-    <button class="icon-btn" id="sheetClose">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-    </button>
+    <div class="modal-body" id="sheetBody"></div>
+    <div class="modal-foot modal-foot-spread">
+      <button class="btn btn-ghost btn-sm" id="sheetDiagBtn">🩺 Диагностика пользователя</button>
+      <button class="btn btn-ghost btn-sm" data-close>Закрыть</button>
+    </div>
   </div>
-  <div class="sheet-body" id="sheetBody"></div>
 </div>
 
 <!-- =========================================================
