@@ -107,6 +107,29 @@ PUBLIC_KEY = "9q2JxVMnpr1nvhK407R0ymy5k-W_tyE_iEvSLJTXWg8"
 SHORT_ID = "d1a247d5a8"
 sb = create_client(SUPABASE_URL, SUPABASE_KEY)
 
+_RU_ORDINALS = {
+    1: "первый", 2: "второй", 3: "третий", 4: "четвёртый", 5: "пятый",
+    6: "шестой", 7: "седьмой", 8: "восьмой", 9: "девятый", 10: "десятый",
+}
+
+def _ru_ordinal(n: int) -> str:
+    """Порядковое числительное для N-го платежа ('первый', 'второй', ... '11-й')."""
+    return _RU_ORDINALS.get(n, f"{n}-й")
+
+
+def _err(e) -> str:
+    """Читаемое сообщение из исключения для фронта. Postgrest/Supabase кидает
+    APIError с телом-ошибкой в args[0] (dict) — без этого фронт получает
+    сырой repr всего dict ({'message': ..., 'code': ..., 'hint': None, ...}),
+    что нечитаемо. Достаём .message, если он есть."""
+    msg = getattr(e, "message", None)
+    if msg:
+        return str(msg)
+    args = getattr(e, "args", None)
+    if args and isinstance(args[0], dict) and args[0].get("message"):
+        return str(args[0]["message"])
+    return str(e)
+
 # ====================== MULTI-SERVER HELPERS ======================
 def _sb_retry(fn, attempts=3, delay=0.4):
     """Ретрай для критичных Supabase-запросов (insert/update) — под конкурентной
@@ -677,7 +700,8 @@ def xui_add_client_on_server(server, client_uuid, uid, devices, expire_ms):
 
 
 def xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms):
-    """Обновляет клиента на одном сервере. Если его нет — добавляет."""
+    """Обновляет клиента на одном сервере. Если его нет — добавляет.
+    Возвращает (ok, reason) — reason заполнен только при ok=False, иначе None."""
     # v3 (Bearer-токен)
     if (server.get("api_token") or "").strip():
         ok, msg = xui_v3_update_client(server, client_uuid, uid, devices, expire_ms)
@@ -685,8 +709,9 @@ def xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms):
             print(f"[{server.get('country_name')}] updateClient v3 {client_uuid[:8]} OK")
         else:
             print(f"[{server.get('country_name')}] updateClient v3 {client_uuid[:8]} FAIL: {msg}")
-        return ok
+        return ok, (None if ok else msg)
     # v2 (cookie-сессия). Ретрай на транзитные сбои — см. комментарий в xui_add_client_on_server.
+    last_err = None
     for attempt in range(2):
         try:
             session, server = _get_v2_session(server, force_relogin=(attempt > 0))
@@ -709,15 +734,18 @@ def xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms):
             result = r.json()
             if result.get("success"):
                 print(f"[{server.get('country_name')}] updateClient {client_uuid[:8]} OK")
-                return True
+                return True, None
             print(f"[{server.get('country_name')}] updateClient failed ({result.get('msg', '')}) — trying addClient")
-            return xui_add_client_on_server(server, client_uuid, uid, devices, expire_ms)
+            add_ok = xui_add_client_on_server(server, client_uuid, uid, devices, expire_ms)
+            add_reason = None if add_ok else f"updateClient: {result.get('msg', '?')}; addClient тоже не сработал"
+            return add_ok, add_reason
         except Exception as e:
+            last_err = str(e)[:200]
             if attempt == 0:
                 time.sleep(0.4)
                 continue
             print(f"[{server.get('country_name', '?')}] update_client error: {e}")
-    return False
+    return False, last_err
 
 
 def xui_disable_client_on_server(server, client_uuid, enable=False):
@@ -1257,12 +1285,12 @@ def backfill_server_clients(server: dict) -> dict:
         ok = 0
         failed_count = 0
         for item in valid_items:
-            success = xui_update_client_on_server(server, item["uuid"], item["uid"], item["devices"], item["expire_ms"])
+            success, reason = xui_update_client_on_server(server, item["uuid"], item["uid"], item["devices"], item["expire_ms"])
             if success:
                 ok += 1
             else:
                 failed_count += 1
-                failures.append({"user_id": item["uid"], "uuid": item["uuid"][:8], "error": "xui rejected"})
+                failures.append({"user_id": item["uid"], "uuid": item["uuid"][:8], "error": reason or "xui rejected"})
 
     total_failed = len(failures)
     print(f"[sync] Backfill {code}: {ok}/{total} OK, {total_failed} failed")
@@ -1291,7 +1319,7 @@ def _sync_all_job(job_id: str, servers: list):
             per_server.append({"server_id": s["id"], "code": s.get("code"),
                                 "country_name": s.get("country_name"), **res})
         except Exception as e:
-            per_server.append({"server_id": s["id"], "code": s.get("code"), "error": str(e)})
+            per_server.append({"server_id": s["id"], "code": s.get("code"), "error": _err(e)})
         with _sync_jobs_lock:
             _sync_jobs[job_id]["progress"] = len(per_server)
     with _sync_jobs_lock:
@@ -1433,7 +1461,7 @@ def cleanup_stale_clients(server: dict) -> dict:
                     failures.append({"error": "inbound not found in list"})
                     removed = 0
             except Exception as e:
-                failures.append({"error": str(e)})
+                failures.append({"error": _err(e)})
                 removed = 0
 
     return {
@@ -1464,7 +1492,7 @@ def admin_cleanup_server(server_id):
                 _sync_jobs[job_id].update({"status": "done", **result})
         except Exception as e:
             with _sync_jobs_lock:
-                _sync_jobs[job_id].update({"status": "error", "error": str(e)})
+                _sync_jobs[job_id].update({"status": "error", "error": _err(e)})
     threading.Thread(target=_run, daemon=True).start()
     return jsonify({"success": True, "job_id": job_id, "status": "running"})
 
@@ -1487,7 +1515,7 @@ def admin_cleanup_all_servers():
                 res = cleanup_stale_clients(s)
                 per_server.append({"server_id": s["id"], "code": s.get("code"), **res})
             except Exception as e:
-                per_server.append({"server_id": s["id"], "code": s.get("code"), "error": str(e)})
+                per_server.append({"server_id": s["id"], "code": s.get("code"), "error": _err(e)})
             with _sync_jobs_lock:
                 _sync_jobs[job_id]["progress"] = len(per_server)
         with _sync_jobs_lock:
@@ -1509,7 +1537,7 @@ def admin_apply_reality(server_id):
     try:
         ok, message, restarted, restart_msg = apply_reality_sni(server)
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)[:300]}), 500
+        return jsonify({"success": False, "error": _err(e)[:300]}), 500
     if not ok:
         return jsonify({"success": False, "error": message})
     return jsonify({"success": True, "message": message, "restarted": restarted, "restart_msg": restart_msg})
@@ -1578,7 +1606,7 @@ def issue_subscription(uid: int, devices: int, days: int) -> dict:
         for server in servers:
             # При наличии existing_uuid обновляем (xui_update умеет add-if-missing)
             if existing_uuid:
-                ok = xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms)
+                ok, _reason = xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms)
             else:
                 ok = xui_add_client_on_server(server, client_uuid, uid, devices, expire_ms)
             if ok:
@@ -1647,7 +1675,7 @@ def issue_subscription(uid: int, devices: int, days: int) -> dict:
         }
     except Exception as e:
         print(f"❌ Ошибка issue_subscription: {e}")
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": _err(e)}
 
 def apply_referral_bonus(user_id: int, days: int, reason: str):
     """Начислить реферальный бонус (multi-server версия)"""
@@ -1670,7 +1698,7 @@ def apply_referral_bonus(user_id: int, days: int, reason: str):
             expire_ms = int(new_expires.timestamp() * 1000)
             devices_count = sub.get("devices", 1)
             for server in servers:
-                xui_update_client_on_server(server, client_uuid, user_id, devices_count, expire_ms)
+                xui_update_client_on_server(server, client_uuid, user_id, devices_count, expire_ms)  # fire-and-forget, (ok, reason) не нужны здесь
             
             sb.table("subscriptions").update({"expires_at": expires_str, "notified_3d": False, "notified_1d": False, "notified_expired": False}).eq("id", sub["id"]).execute()
         else:
@@ -1793,7 +1821,7 @@ def servers_api():
             
             return jsonify({'success': True, 'message': 'Сервер добавлен', 'id': new_id, 'sync_started': sync_started})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 @app.route('/admin-api/servers/<server_id>', methods=['PUT', 'DELETE'])
 def server_edit(server_id):
@@ -1863,7 +1891,7 @@ def server_edit(server_id):
             sb.table('servers').delete().eq('id', server_id).execute()
             return jsonify({"success": True, "message": "Сервер удалён"})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 # =================================================================
 
 @app.route('/admin-api/servers/<server_id>/test', methods=['POST'])
@@ -1900,7 +1928,7 @@ def server_test(server_id):
             "error": error,
         })
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/servers/encrypt_passwords', methods=['POST'])
@@ -1919,7 +1947,7 @@ def encrypt_server_passwords():
                 migrated += 1
         return jsonify({"success": True, "migrated": migrated})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/servers/<server_id>/clients', methods=['GET'])
@@ -1951,7 +1979,7 @@ def server_clients(server_id):
                 })
         return jsonify({"success": True, "clients": clients, "total": len(clients)})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/servers/<server_id>/stats', methods=['GET'])
@@ -1969,7 +1997,7 @@ def server_stats(server_id):
             "active_subscriptions": total_active,
         })
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 def healthcheck_loop():
@@ -2025,7 +2053,7 @@ def grant():
         resp.headers['Access-Control-Allow-Origin'] = '*'
         return resp
     except Exception as e:
-        resp = jsonify({"success": False, "error": str(e)})
+        resp = jsonify({"success": False, "error": _err(e)})
         resp.headers['Access-Control-Allow-Origin'] = '*'
         return resp
 
@@ -2053,7 +2081,7 @@ def revoke_subscription(sub_id):
         sb.table("subscriptions").update({"status": "inactive"}).eq("id", sub_id).execute()
         return jsonify({"success": True, "sub_id": sub_id, "client_uuid": client_uuid, "server_errors": errors})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/notify_user', methods=['POST', 'OPTIONS'])
@@ -2070,7 +2098,7 @@ def admin_notify_user_endpoint():
         ok = notify_user(uid, text)
         return jsonify({"success": ok})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/broadcast', methods=['POST', 'OPTIONS'])
@@ -2123,7 +2151,7 @@ def admin_broadcast():
 
         return jsonify({"success": True, "sent": sent, "failed": failed, "total": len(target_ids)})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 def _build_audit_report(uid):
@@ -2234,7 +2262,7 @@ def _build_audit_report(uid):
             note = "Лимит устройств достигнут" if r.status_code == 403 else None
             sub_url_check = {"url": sub_url, "status_code": r.status_code, "response_ms": ms, "valid_json": valid_json, "note": note}
         except Exception as e:
-            sub_url_check = {"url": sub_url, "status_code": None, "response_ms": None, "valid_json": False, "error": str(e)[:80]}
+            sub_url_check = {"url": sub_url, "status_code": None, "response_ms": None, "valid_json": False, "error": _err(e)[:80]}
 
     # Оценка (score) и проблемы
     issues = []
@@ -2295,9 +2323,9 @@ def user_audit(uid):
         report = _build_audit_report(uid)
         return jsonify({"success": True, "report": report})
     except ValueError as e:
-        return jsonify({"success": False, "error": str(e)}), 404
+        return jsonify({"success": False, "error": _err(e)}), 404
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/fix_user/<int:uid>', methods=['POST', 'OPTIONS'])
@@ -2320,11 +2348,11 @@ def fix_user(uid):
         expire_ms = int(exp_dt.timestamp() * 1000)
         results = []
         for server in get_active_servers():
-            ok = xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms)
-            results.append({"code": server.get("code"), "ok": ok})
+            ok, reason = xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms)
+            results.append({"code": server.get("code"), "ok": ok, "error": reason})
         return jsonify({"success": True, "results": results})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/user_fix/<int:uid>/<int:srv_id>', methods=['POST', 'OPTIONS'])
@@ -2348,10 +2376,14 @@ def fix_user_on_server(uid, srv_id):
         if not srv_r.data:
             return jsonify({"success": False, "error": "server not found"}), 404
         server = srv_r.data[0]
-        ok = xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms)
-        return jsonify({"success": ok, "message": "Клиент синхронизирован" if ok else "Ошибка синхронизации"})
+        ok, reason = xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms)
+        if ok:
+            return jsonify({"success": True, "message": "Клиент синхронизирован"})
+        # В тост — короткая суть, полный текст всегда есть в journalctl
+        short_reason = (reason or "причина не определена")[:160]
+        return jsonify({"success": False, "error": short_reason})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/user_devices/<int:uid>/<int:dev_id>', methods=['DELETE', 'OPTIONS'])
@@ -2363,7 +2395,7 @@ def delete_user_device(uid, dev_id):
         sb.table("user_devices").update({"is_active": False}).eq("id", dev_id).eq("user_id", uid).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 # ==================== MY-PERMISSIONS ====================
@@ -2444,7 +2476,7 @@ def get_ticket_api(ticket_id):
         msgs_r = sb.table("support_messages").select("*").eq("ticket_id", ticket_id).order("created_at").execute()
         return jsonify({"success": True, "ticket": ticket, "messages": msgs_r.data or []})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/tickets/<int:ticket_id>/messages', methods=['GET', 'OPTIONS'])
@@ -2460,7 +2492,7 @@ def ticket_messages(ticket_id):
         r = q.execute()
         return jsonify({"success": True, "messages": r.data or []})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/tickets/<int:ticket_id>/take', methods=['POST', 'OPTIONS'])
@@ -2481,7 +2513,7 @@ def take_ticket(ticket_id):
         }).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/tickets/<int:ticket_id>/close', methods=['POST', 'OPTIONS'])
@@ -2501,7 +2533,7 @@ def close_ticket(ticket_id):
         }).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/tickets/<int:ticket_id>/reopen', methods=['POST', 'OPTIONS'])
@@ -2521,7 +2553,7 @@ def reopen_ticket(ticket_id):
         }).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/tickets/<int:ticket_id>/reply', methods=['POST', 'OPTIONS'])
@@ -2541,7 +2573,7 @@ def reply_ticket(ticket_id):
         user_id = ticket["user_id"]
         # Определяем имя/никнейм отправителя
         admin_tg_id = request.admin_tg_id
-        a_r = sb.table("support_admins").select("full_name,username").eq("tg_id", admin_tg_id).limit(1).execute()
+        a_r = sb.table("support_admins").select("full_name,username").eq("user_id", admin_tg_id).limit(1).execute()
         adm = a_r.data[0] if a_r.data else {}
         sender_name = adm.get("full_name") or adm.get("username") or f"Поддержка (id:{admin_tg_id})"
         sb.table("support_messages").insert({
@@ -2563,7 +2595,7 @@ def reply_ticket(ticket_id):
             }).eq("id", ticket_id).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 # ==================== WATCHLIST ====================
@@ -2594,7 +2626,7 @@ def watchlist_api():
             }).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/watchlist/<int:uid>', methods=['DELETE', 'OPTIONS'])
@@ -2606,7 +2638,7 @@ def watchlist_remove(uid):
         sb.table("watchlist").delete().eq("user_id", uid).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/watchlist_batch_audit', methods=['GET', 'OPTIONS'])
@@ -2649,7 +2681,7 @@ def watchlist_batch_audit():
 
         return jsonify({"success": True, "results": results, "ts": datetime.utcnow().isoformat() + "Z"})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 # ==================== ЗАБЛОКИРОВАВШИЕ БОТА (тихая проверка + очистка) ====================
@@ -2824,12 +2856,12 @@ def blocked_check():
                 app.logger.info(f"[blocked_check] audience={audience} total={len(ids)} counts={dict(counts)}")
             except Exception as e:
                 with _sync_jobs_lock:
-                    _sync_jobs[job_id].update({"status": "error", "error": str(e)})
+                    _sync_jobs[job_id].update({"status": "error", "error": _err(e)})
 
         threading.Thread(target=_run, daemon=True).start()
         return jsonify({"success": True, "job_id": job_id, "total": len(ids)})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/blocked/results', methods=['GET', 'OPTIONS'])
@@ -2917,7 +2949,7 @@ def blocked_results():
             "unreachable": rows,
         })
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 def _purge_user_everywhere(uid, delete_payments, servers):
@@ -3061,12 +3093,12 @@ def blocked_cleanup():
                 app.logger.info(f"[blocked_cleanup] done: deleted={len(deleted)} skipped={len(skipped)} errors={len(errors)}")
             except Exception as e:
                 with _sync_jobs_lock:
-                    _sync_jobs[job_id].update({"status": "error", "error": str(e)})
+                    _sync_jobs[job_id].update({"status": "error", "error": _err(e)})
 
         threading.Thread(target=_run, daemon=True).start()
         return jsonify({"success": True, "job_id": job_id, "total": len(ids)})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 # ==================== FINANCE ====================
@@ -3089,7 +3121,7 @@ def finance_summary():
             "total_invested": round(total_invested, 2),
         }})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": _err(e)}), 500
 
 
 @app.route('/admin-api/finance/expenses', methods=['GET', 'POST', 'OPTIONS'])
@@ -3114,7 +3146,7 @@ def finance_expenses():
         }).execute()
         return jsonify({"success": True, "id": (r.data or [{}])[0].get("id")})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/finance/expenses/<int:exp_id>', methods=['PUT', 'DELETE', 'OPTIONS'])
@@ -3130,7 +3162,7 @@ def finance_expense_item(exp_id):
         sb.table("finance_expenses").update(upd).eq("id", exp_id).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/finance/investments', methods=['GET', 'POST', 'OPTIONS'])
@@ -3153,7 +3185,7 @@ def finance_investments():
         }).execute()
         return jsonify({"success": True, "id": (r.data or [{}])[0].get("id")})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/finance/investments/<int:inv_id>', methods=['DELETE', 'OPTIONS'])
@@ -3164,7 +3196,7 @@ def finance_investment_item(inv_id):
         sb.table("finance_investments").delete().eq("id", inv_id).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/finance/planned', methods=['GET', 'POST', 'OPTIONS'])
@@ -3188,7 +3220,7 @@ def finance_planned():
         }).execute()
         return jsonify({"success": True, "id": (r.data or [{}])[0].get("id")})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/finance/planned/<int:plan_id>', methods=['PUT', 'DELETE', 'OPTIONS'])
@@ -3204,7 +3236,7 @@ def finance_planned_item(plan_id):
         sb.table("finance_planned").update(upd).eq("id", plan_id).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/finance/sources', methods=['GET', 'OPTIONS'])
@@ -3216,7 +3248,7 @@ def finance_sources():
         r = sb.table("finance_sources").select("*").order("id").execute()
         return jsonify(r.data or [])
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": _err(e)}), 500
 
 
 @app.route('/admin-api/finance/breakdown', methods=['GET', 'OPTIONS'])
@@ -3252,7 +3284,7 @@ def finance_breakdown():
 
         return jsonify({"sources": rows, "total_balance": round(total_balance, 2)})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": _err(e)}), 500
 
 
 # ==================== ROLES & ADMIN USERS ====================
@@ -3274,7 +3306,7 @@ def admin_roles_list():
         }).execute()
         return jsonify({"success": True, "id": (r.data or [{}])[0].get("id")})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/roles/<int:role_id>', methods=['PUT', 'DELETE', 'OPTIONS'])
@@ -3290,7 +3322,7 @@ def admin_role_item(role_id):
         sb.table("admin_roles").update(upd).eq("id", role_id).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/admin-users', methods=['GET', 'POST', 'OPTIONS'])
@@ -3322,7 +3354,7 @@ def admin_users_list():
             sb.table("support_admins").insert(fields).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/admin-users/<int:uid>', methods=['DELETE', 'OPTIONS'])
@@ -3333,7 +3365,7 @@ def admin_user_item(uid):
         sb.table("support_admins").update({"is_active": False}).eq("user_id", uid).execute()
         return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/payments/<int:pay_id>/register_receipt', methods=['POST', 'OPTIONS'])
@@ -3372,7 +3404,7 @@ def register_receipt(pay_id):
 
         return jsonify({"success": True, "delivered": delivered})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/export/csv', methods=['GET', 'OPTIONS'])
@@ -3407,7 +3439,7 @@ def export_csv():
             headers={"Content-Disposition": f'attachment; filename="{t}_{datetime.utcnow().strftime("%Y%m%d")}.csv"'},
         )
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/yookassa/webhook', methods=['POST'])
@@ -3640,13 +3672,15 @@ def yookassa_webhook():
 
             # Реферальный бонус — рефереру +7 дней за оплату другом
             try:
-                user_row = sb.table("users").select("referrer_id").eq("user_id", uid).limit(1).execute()
+                user_row = sb.table("users").select("referrer_id, username").eq("user_id", uid).limit(1).execute()
                 referrer_id = (user_row.data[0].get("referrer_id") if user_row.data else None)
+                username = (user_row.data[0].get("username") if user_row.data else None)
                 if referrer_id and referrer_id != uid:
                     apply_referral_bonus(referrer_id, 7, f"Друг оплатил подписку")
                     app.logger.info(f"Реф.бонус 7 дней начислен реферу {referrer_id} за оплату user_id={uid}")
             except Exception as e:
                 app.logger.error(f"Ошибка начисления реф.бонуса: {e}")
+                username = None
 
             if result.get("success"):
                 # Короткое уведомление пользователю — без ссылки, она в боте
@@ -3656,15 +3690,26 @@ def yookassa_webhook():
                 )
                 notify_user(uid, user_text)
 
+                # Какой по счёту это успешный платёж у юзера (считаем вместе с текущим)
+                try:
+                    pay_count_r = sb.table("payments").select("id", count="exact").eq("user_id", uid).eq("status", "succeeded").execute()
+                    payment_no = pay_count_r.count or 1
+                except Exception:
+                    payment_no = None
+
                 # Уведомление админам о новой оплате + напоминание про чек
+                username_line = f"🏷 Username: @{username}\n" if username else ""
+                payment_no_line = f"🔢 Платёж по счёту: <b>{_ru_ordinal(payment_no)}</b>\n" if payment_no else ""
                 admin_text = (
                     f"💰 <b>Новая оплата!</b>\n\n"
                     f"👤 user_id: <code>{uid}</code>\n"
+                    f"{username_line}"
                     f"📦 {months_label}, {devices} уст.\n"
                     f"💵 Сумма: <b>{parsed['amount']} ₽</b>\n"
                     f"📧 Email: <code>{email}</code>\n"
-                    f"🆔 Платёж: <code>{payment_id}</code>\n\n"
-                    f"⚠️ Не забудь сформировать чек в «Мой налог»"
+                    f"🆔 Платёж: <code>{payment_id}</code>\n"
+                    f"{payment_no_line}"
+                    f"\n⚠️ Не забудь сформировать чек в «Мой налог»"
                 )
                 try:
                     notify_user(SUPERADMIN_ID, admin_text)
@@ -3727,7 +3772,7 @@ def install_server_start():
         return resp
     except Exception as e:
         app.logger.error(f"install_server_start error: {e}")
-        resp = jsonify({"success": False, "error": str(e)})
+        resp = jsonify({"success": False, "error": _err(e)})
         resp.headers['Access-Control-Allow-Origin'] = '*'
         return resp, 500
 
@@ -3761,7 +3806,7 @@ def install_server_status(install_uuid):
         return resp
     except Exception as e:
         app.logger.error(f"install_server_status error: {e}")
-        resp = jsonify({"success": False, "error": str(e)})
+        resp = jsonify({"success": False, "error": _err(e)})
         resp.headers['Access-Control-Allow-Origin'] = '*'
         return resp, 500
 
@@ -3812,7 +3857,7 @@ def install_server_select_target(install_uuid):
         return resp
     except Exception as e:
         app.logger.error(f"install_server_select_target error: {e}")
-        resp = jsonify({"success": False, "error": str(e)})
+        resp = jsonify({"success": False, "error": _err(e)})
         resp.headers['Access-Control-Allow-Origin'] = '*'
         return resp, 500
 
@@ -3835,7 +3880,7 @@ def installations_list():
         resp.headers['Access-Control-Allow-Origin'] = '*'
         return resp
     except Exception as e:
-        resp = jsonify({"success": False, "error": str(e)})
+        resp = jsonify({"success": False, "error": _err(e)})
         resp.headers['Access-Control-Allow-Origin'] = '*'
         return resp, 500
 
@@ -4194,7 +4239,7 @@ def auth_poll():
         )
         return resp
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 # --- /admin-api/auth/me ---
@@ -4355,7 +4400,7 @@ def list_broadcasts():
         r = sb.table("broadcasts").select("*").order("created_at", desc=True).limit(100).execute()
         return jsonify({"broadcasts": r.data or []})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": _err(e)}), 500
 
 
 @app.route('/admin-api/broadcast/preview', methods=['POST', 'OPTIONS'])
@@ -4372,7 +4417,7 @@ def broadcast_preview():
         ids = _get_recipient_ids(audience, campaign_filter, target_user_id, target_user_ids)
         return jsonify({"success": True, "count": len(ids)})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/broadcast/send', methods=['POST', 'OPTIONS'])
@@ -4437,7 +4482,7 @@ def broadcast_send():
 
         return jsonify({"success": True, "sent": sent, "total": len(ids)})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 # ==================== MONITOR ====================
@@ -4462,7 +4507,7 @@ def monitor_settings():
                 sb.table("monitor_settings").insert({"id": 1, "interval_sec": interval, "enabled": True}).execute()
             return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/monitor/latest', methods=['GET', 'OPTIONS'])
@@ -4504,7 +4549,7 @@ def monitor_latest():
 
         return jsonify({"servers": result})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": _err(e)}), 500
 
 
 @app.route('/admin-api/monitor/health', methods=['GET', 'OPTIONS'])
@@ -4519,7 +4564,7 @@ def monitor_health():
         r = sb.table("server_health").select("server_code,checked_at,is_up,latency_ms,clients_count,target_ok").gte("checked_at", cutoff).order("checked_at").execute()
         return jsonify({"health": r.data or []})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": _err(e)}), 500
 
 
 @app.route('/admin-api/monitor/incidents', methods=['GET', 'OPTIONS'])
@@ -4580,7 +4625,7 @@ def monitor_incidents():
         incidents.sort(key=lambda i: i["started_at"], reverse=True)
         return jsonify({"incidents": incidents[:100]})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return jsonify({"error": _err(e)}), 500
 
 
 # ==================== ANALYTICS ====================
@@ -4652,7 +4697,7 @@ def analytics_funnel():
         ]
         return jsonify({"success": True, "funnel": funnel})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/analytics/cohorts', methods=['GET', 'OPTIONS'])
@@ -4724,7 +4769,7 @@ def analytics_cohorts():
 
         return jsonify({"success": True, "cohorts": cohorts, "utm_cohorts": utm_cohorts})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/analytics/calendar', methods=['GET', 'OPTIONS'])
@@ -4773,7 +4818,7 @@ def analytics_calendar():
 
         return jsonify({"success": True, "days": days, "summary": {"total": total, "next7": next7, "next3": next3}})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 # ==================== TODAY STATS ====================
@@ -4819,7 +4864,7 @@ def analytics_today():
             "servers_offline": offline_count,
         })
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 # ==================== ALERTS ====================
@@ -4851,7 +4896,7 @@ def admin_alerts():
 
         return jsonify({"success": True, "alerts": alerts, "total": sum(a["count"] for a in alerts)})
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 def _db_proxy_log(table: str, op: str):
@@ -5000,7 +5045,7 @@ def db_proxy(table):
 
     except Exception as e:
         app.logger.error(f"db_proxy error on table={table}: {e}")
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
     return jsonify({"success": False, "error": "method_not_allowed"}), 405
 

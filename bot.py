@@ -1149,6 +1149,7 @@ async def process_successful_payment(message: types.Message):
     sp = message.successful_payment
     user_id = message.from_user.id
     first_name = message.from_user.first_name or ""
+    username = message.from_user.username or ""
 
     if sp.currency != "XTR":
         # Неожиданно, но ладно — не Stars-оплата, не наш случай
@@ -1214,13 +1215,23 @@ async def process_successful_payment(message: types.Message):
         pass
 
     # Уведомляем админов
+    try:
+        from proxy import _ru_ordinal
+        pay_count_r = sb.table("payments").select("id", count="exact").eq("user_id", user_id).eq("status", "succeeded").execute()
+        payment_no_line = f"🔢 Платёж по счёту: <b>{_ru_ordinal(pay_count_r.count or 1)}</b>\n"
+    except Exception as e:
+        logging.error(f"payment ordinal count failed: {e}")
+        payment_no_line = ""
+    username_line = f"🏷 Username: @{username}\n" if username else ""
     admin_text = (
         f"💰 <b>Новая оплата (Stars)!</b>\n\n"
         f"👤 user_id: <code>{user_id}</code>\n"
         f"👤 Имя: {first_name}\n"
+        f"{username_line}"
         f"📦 {months_label}, {devices} уст.\n"
         f"💫 Сумма: <b>{stars_amount}⭐</b>\n"
-        f"🆔 Платёж: <code>{sp.telegram_payment_charge_id or 'stars'}</code>"
+        f"🆔 Платёж: <code>{sp.telegram_payment_charge_id or 'stars'}</code>\n"
+        f"{payment_no_line}"
     )
     try:
         await bot.send_message(SUPERADMIN_ID, admin_text, parse_mode="HTML")
