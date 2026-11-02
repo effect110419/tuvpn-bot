@@ -4145,10 +4145,8 @@ const INTERVAL_OPTIONS = [
 async function renderMonitor() {
   const host = getPageHost();
   host.innerHTML = `
-    <div class="lb-page-head">
-      <h2>Мониторинг серверов</h2>
-      <div class="lb-page-sub">Статус карточки = реальная доступность VPN (TLS-хендшейк боевого порта), а не панели управления — это разные вещи: панель может тормозить при полностью рабочем VPN, и наоборот.</div>
-    </div>
+    <div class="page-title">Мониторинг серверов</div>
+    <div class="page-sub">Статус карточки = реальная доступность VPN (TLS-хендшейк боевого порта), а не панели управления — это разные вещи: панель может тормозить при полностью рабочем VPN, и наоборот.</div>
     <div class="toolbar">
       <label class="mon-ctl">Проверять каждые
         <select class="input" id="monInterval" style="max-width:130px">
@@ -4574,10 +4572,8 @@ const analyticsState = { funnelChart: null, period: 30, campaign: 'all', fromDat
 async function renderAnalytics() {
   const host = $('#page-analytics');
   host.innerHTML = `
-    <div class="lb-page-head">
-      <h2>Аналитика</h2>
-      <div class="lb-page-sub">Воронка конверсии, когортный анализ LTV и календарь продлений.</div>
-    </div>
+    <div class="page-title">Аналитика</div>
+    <div class="page-sub">Воронка конверсии, когортный анализ LTV и календарь продлений.</div>
 
     <div class="card" style="margin-bottom:18px">
       <div class="card-head">
