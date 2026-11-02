@@ -197,6 +197,10 @@
         <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg></span>
         <span>Мониторинг</span>
       </div>
+      <div class="nav-item" data-page="logs">
+        <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/></svg></span>
+        <span>Логи</span>
+      </div>
 
       <div class="nav-section">Поддержка</div>
       <div class="nav-item" data-page="tickets">
@@ -320,9 +324,30 @@
       <div class="page" id="page-servers"></div>
       <div class="page" id="page-settings"></div>
       <div class="page" id="page-broadcast"></div>
-      <div class="page" id="page-logs"></div>
+      <div class="page" id="page-logs">
+        <div class="toolbar">
+          <select id="logCategoryFilter" class="input">
+            <option value="all">Все категории</option>
+            <option value="subscription">Подписка</option>
+            <option value="payment">Платёж</option>
+            <option value="bot">Бот</option>
+            <option value="server">Сервер</option>
+            <option value="admin">Админ</option>
+            <option value="broadcast">Рассылка</option>
+            <option value="reminder">Напоминание</option>
+          </select>
+          <select id="logLevelFilter" class="input">
+            <option value="all">Все уровни</option>
+            <option value="info">info</option>
+            <option value="warn">warn</option>
+            <option value="error">error</option>
+          </select>
+          <input id="logSearchInput" class="input" type="text" placeholder="Поиск по событию/деталям...">
+          <button class="btn btn-ghost btn-sm" onclick="copyAllLogs()">Скопировать всё</button>
+        </div>
+        <div id="logTableWrap"></div>
+      </div>
       <div class="page" id="page-monitor"></div>
-      <div class="page" id="page-map"></div>
       <div class="page" id="page-analytics"></div>
       <div class="page" id="page-finance"></div>
       <div class="page" id="page-roles"></div>

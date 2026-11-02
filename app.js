@@ -1000,6 +1000,7 @@ const PAGE_META = {
   broadcast:  { sec: 'Маркетинг', title: 'Рассылка' },
   
   monitor:    { sec: 'Инфраструктура', title: 'Мониторинг' },
+  logs:       { sec: 'Инфраструктура', title: 'Логи' },
   analytics:  { sec: 'Маркетинг', title: 'Аналитика' },
   finance:    { sec: 'Система', title: 'Финансы' },
   roles:      { sec: 'Система', title: 'Роли и доступы' },
@@ -1022,6 +1023,7 @@ function goPage(page) {
 function renderPage(page) {
   if (page === 'broadcast') { renderBroadcast(); return; }
   if (page === 'monitor') { renderMonitor(); return; }
+  if (page === 'logs') { loadLogs(); return; }
   if (page === 'analytics') { renderAnalytics(); return; }
   if (page === 'finance') { if (typeof renderFinancePage === 'function') renderFinancePage(); return; }
   if (page === 'roles') { if (typeof renderRolesPage === 'function') renderRolesPage(); return; }
@@ -2903,6 +2905,7 @@ function openServerModal(sid = null) {
     $('#srvPanelUrl').value = s.panel_url || '';
     $('#srvPanelLogin').value = s.panel_login || '';
     $('#srvPanelPass').value = s.panel_password || '';
+    $('#srvPanelPass').placeholder = s.panel_password_set ? 'Оставьте пустым, чтобы не менять' : '';
     $('#srvIp').value = s.server_ip || '';
     $('#srvPort').value = s.server_port || 443;
     $('#srvInbound').value = s.inbound_id ?? 1;
@@ -2911,12 +2914,17 @@ function openServerModal(sid = null) {
     $('#srvSni').value = s.sni || 'www.bing.com';
     $('#srvFlow').value = s.flow || 'xtls-rprx-vision';
     $('#srvFp').value = s.fingerprint || 'chrome';
-    if ($('#srvApiToken')) $('#srvApiToken').value = s.api_token || '';
+    if ($('#srvApiToken')) {
+      $('#srvApiToken').value = s.api_token || '';
+      $('#srvApiToken').placeholder = s.api_token_set ? 'Оставьте пустым, чтобы не менять' : '';
+    }
     $('#srvSort').value = s.sort_order || 0;
     $('#srvActive').checked = !!s.is_active;
   } else {
     // Reset
     ['#srvFlag', '#srvCountry', '#srvCode', '#srvCountryCode', '#srvPanelUrl', '#srvPanelLogin', '#srvPanelPass', '#srvIp', '#srvPubKey', '#srvShortId', '#srvApiToken'].forEach(s => $(s) && ($(s).value = ''));
+    $('#srvPanelPass').placeholder = '';
+    if ($('#srvApiToken')) $('#srvApiToken').placeholder = '';
     $('#srvPort').value = 443;
     $('#srvInbound').value = 1;
     $('#srvSni').value = 'www.bing.com';
@@ -2968,8 +2976,10 @@ async function saveServer() {
     is_active: $('#srvActive').checked,
   };
 
-  // Validate
-  const required = ['code', 'country_name', 'panel_url', 'panel_login', 'panel_password', 'server_ip', 'public_key', 'short_id'];
+  // Validate. panel_password обязателен только при создании — при редактировании
+  // GET отдаёт его замаскированным (пустая строка), пустое поле значит "не менять".
+  const required = ['code', 'country_name', 'panel_url', 'panel_login', 'server_ip', 'public_key', 'short_id'];
+  if (!isEdit) required.push('panel_password');
   for (const f of required) {
     if (!data[f]) { toast(`Заполните поле: ${f}`, 'error'); return; }
   }
@@ -3849,11 +3859,24 @@ const LOG_CAT_LABEL = {
 };
 const logState = { category: 'all', level: 'all', search: '' };
 
+function bindLogFilters() {
+  const cat = $('#logCategoryFilter'), lvl = $('#logLevelFilter'), search = $('#logSearchInput');
+  if (!cat || cat.dataset.bound) return;
+  cat.dataset.bound = '1';
+  cat.addEventListener('change', () => { logState.category = cat.value; loadLogs(); });
+  lvl.addEventListener('change', () => { logState.level = lvl.value; loadLogs(); });
+  let debounce;
+  search.addEventListener('input', () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(() => { logState.search = search.value.trim(); loadLogs(); }, 300);
+  });
+}
 
 let _logsCache = [];
 async function loadLogs() {
   const wrap = $('#logTableWrap');
   if (!wrap) return;
+  bindLogFilters();
   try {
     let qs = `category=${logState.category}&level=${logState.level}`;
     if (logState.search) qs += `&search=${encodeURIComponent(logState.search)}`;
@@ -3864,9 +3887,10 @@ async function loadLogs() {
       const t = new Date(l.created_at).toLocaleString('ru-RU');
       const det = l.details && Object.keys(l.details).length ? JSON.stringify(l.details) : '';
       const cat = LOG_CAT_LABEL[l.category] || l.category;
+      const lvl = l.level || 'info';
       return `<tr>
         <td class="log-time">${esc(t)}</td>
-        <td>${LOG_LEVEL_BADGE[l.level] || esc(l.level)}</td>
+        <td>${LOG_LEVEL_BADGE[lvl] || esc(lvl)}</td>
         <td>${esc(cat)}</td>
         <td class="log-event">${esc(l.event)}${l.user_id ? ` <span class="log-uid">uid:${l.user_id}</span>` : ''}</td>
         <td class="log-details">${det ? `<code>${esc(det.slice(0,80))}</code>` : ''}</td>
@@ -3886,7 +3910,7 @@ async function loadLogs() {
 
 function copyAllLogs() {
   const text = _logsCache.map(l =>
-    `[${new Date(l.created_at).toLocaleString('ru-RU')}] ${l.level.toUpperCase()} ${l.category}: ${l.event}` +
+    `[${new Date(l.created_at).toLocaleString('ru-RU')}] ${(l.level || 'info').toUpperCase()} ${l.category}: ${l.event}` +
     (l.user_id ? ` (uid:${l.user_id})` : '') +
     (l.details && Object.keys(l.details).length ? ` ${JSON.stringify(l.details)}` : '')
   ).join('\n');
