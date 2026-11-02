@@ -63,6 +63,34 @@ MODEL = "claude-sonnet-5"          # тексты — маркетинг, эко
 HOT_NEWS_MIN_SCORE = 12            # порог «горячей» новости, перебивающей контент-план
 HOT_NEWS_PROBABILITY = 0.35        # даже горячую берём не всегда — план важнее
 
+# ── визуальные стили обложек (AI-генерация, ротация по очереди) ──────
+IMAGE_MODEL = "openai/gpt-image-1"
+IMAGE_SIZE = "1536x1024"   # альбомная, под Telegram-превью
+IMAGES_URL = "https://api.proxyapi.ru/v1/images/generations"
+
+IMAGE_STYLES = [
+    {
+        "name": "Корпоративный 3D-минимализм",
+        "suffix": ("3D icon, minimalist corporate style, isometric, smooth textures, "
+                   "vibrant color palette, tech aesthetics, render"),
+    },
+    {
+        "name": "Фотореализм с эффектом вспышки",
+        "suffix": ("Photojournalism style, caught on camera, raw photography, direct flash, "
+                   "candid shot, highly detailed, 4k"),
+    },
+    {
+        "name": "Неоновый киберпанк / Футуризм",
+        "suffix": ("Cyberpunk style, neon glow, digital interface elements, dark background, "
+                   "holographic, tech, futuristic, sci-fi"),
+    },
+    {
+        "name": "Векторная инфографика",
+        "suffix": ("Flat vector illustration, infographic style, clean corporate design, "
+                   "minimal, simple shapes, 2D"),
+    },
+]
+
 # ── КОНТЕКСТ О ПРОДУКТЕ (только чтобы модель не наврала, НЕ для рекламы) ──
 PRODUCT_FACTS = """
 Канал ведёт команда VPN-сервиса TuVPN (протокол VLESS + Reality, раздельная маршрутизация:
@@ -118,16 +146,29 @@ JARGON_GUARD = """
 """
 
 # ── RSS для контекста и горячих новостей ─────────────────────────────
+# Узкие ленты (блокировки/безопасность) — для «горячих» новостей по теме канала.
+# Общая лента Habr — для широкого контекста (ИИ, гаджеты, интернет-культура),
+# чтобы темы из нового, более разнообразного контент-плана тоже получали
+# актуальный новостной фон, а не только VPN/блокировки.
 RSS_FEEDS = [
     ("https://www.cnews.ru/inc/rss/news.xml",                       "CNews"),
     ("https://habr.com/ru/rss/hub/network_technologies/all/?fl=ru", "Habr Сети"),
     ("https://habr.com/ru/rss/hub/information_security/all/?fl=ru", "Habr Безопасность"),
     ("https://www.securitylab.ru/rss/",                             "SecurityLab"),
+    ("https://habr.com/ru/rss/all/all/?fl=ru",                      "Habr Общее"),
 ]
 
 STRONG_KEYWORDS = [
     "vpn", "впн", "роскомнадзор", "ркн", "рунет", "блокировк", "замедлен",
     "wireguard", "xray", "shadowsocks", "v2ray", "dpi", "тспу", "цензур",
+]
+
+# Широкие ключевые слова под новый, более разнообразный контент-план
+# (ИИ, гаджеты, мошенничество, спутники и т.п.) — считаются как WEAK_KEYWORDS.
+WIDE_WEAK_KEYWORDS = [
+    "нейросет", "искусственный интеллект", "ии ", "дипфейк", "deepfake",
+    "умный дом", "смартфон", "гаджет", "криптовалют", "биометри",
+    "спутник", "starlink", "мошенник", "утечка данных", "умные часы",
 ]
 WEAK_KEYWORDS = [
     "telegram", "телеграм", "youtube", "ютуб", "прокси", "tor", "dns",
@@ -202,8 +243,12 @@ def fetch_news(state: dict) -> list:
                 text_lower = (title + " " + summary).lower()
                 strong = sum(1 for kw in STRONG_KEYWORDS if kw in text_lower)
                 weak = sum(1 for kw in WEAK_KEYWORDS if kw in text_lower)
-                score = strong * 4 + weak
-                if strong == 0:
+                wide = sum(1 for kw in WIDE_WEAK_KEYWORDS if kw in text_lower)
+                score = strong * 4 + weak + wide * 2
+                # Пропускаем либо явную VPN/блокировочную тему, либо достаточно уверенное
+                # совпадение по широким темам (ИИ, гаджеты, мошенничество и т.п.) — так
+                # новостной фон доступен и новому, более разнообразному контент-плану.
+                if strong == 0 and wide < 2:
                     continue
                 articles.append({"uid": uid, "title": title, "summary": summary,
                                  "link": link, "source": source, "score": score})
@@ -230,6 +275,13 @@ def next_promo_flag(state: dict) -> bool:
     return flag
 
 
+def next_image_style(state: dict) -> dict:
+    """Следующий визуальный стиль обложки — строго по кругу (0,1,2,3,0,...), а не случайно."""
+    idx = state.get("image_style_idx", 0) % len(IMAGE_STYLES)
+    state["image_style_idx"] = (idx + 1) % len(IMAGE_STYLES)
+    return IMAGE_STYLES[idx]
+
+
 # ── генерация текста ─────────────────────────────────────────────────
 
 POST_TARGET = 800   # целевая длина поста для промпта
@@ -242,8 +294,9 @@ POST_SCHEMA = {
         "cover_title": {"type": "string"},
         "cover_subtitle": {"type": "string"},
         "post": {"type": "string"},
+        "image_prompt": {"type": "string"},
     },
-    "required": ["cover_title", "cover_subtitle", "post"],
+    "required": ["cover_title", "cover_subtitle", "post", "image_prompt"],
     "additionalProperties": False,
 }
 
@@ -290,6 +343,29 @@ def _claude(prompt: str, structured: bool = True) -> str:
     # ответ может содержать thinking-блоки — берём только текстовые
     parts = [b.text for b in msg.content if getattr(b, "type", "") == "text"]
     return "\n".join(parts).strip()
+
+
+def generate_ai_cover(image_prompt: str, style: dict) -> bytes:
+    """AI-обложка через proxyapi.ru (OpenAI-совместимый /v1/images/generations,
+    тот же ключ, что и для Claude). Кидает исключение при любой проблеме —
+    вызывающий код сам решает, падать в процедурный generate_cover() или нет."""
+    if not ANTHROPIC_KEY:
+        raise RuntimeError("ANTHROPIC_API_KEY не задан — AI-обложка недоступна")
+    full_prompt = (
+        f"{image_prompt} {style['suffix']}. "
+        f"No text, no letters, no numbers, no logos, no watermarks anywhere in the image."
+    )
+    r = requests.post(
+        IMAGES_URL,
+        headers={"Authorization": f"Bearer {ANTHROPIC_KEY}", "Content-Type": "application/json"},
+        json={"model": IMAGE_MODEL, "prompt": full_prompt, "size": IMAGE_SIZE, "n": 1},
+        timeout=90,
+    )
+    r.raise_for_status()
+    body = r.json()
+    b64 = body["data"][0]["b64_json"]
+    import base64
+    return base64.b64decode(b64)
 
 
 def _parse_json_answer(raw: str) -> dict | None:
@@ -396,8 +472,18 @@ def generate_content(topic: dict | None, article: dict | None, news_context: lis
 - cover_title: 3–6 слов, мощная выжимка поста (НЕ обязательно = заголовку поста). Одно ключевое слово оберни в *звёздочки* — оно будет подсвечено неоном. Без @-хендлов.
 - cover_subtitle: до 7 слов, поясняющая строка без точки в конце, без @-хендлов и промо.
 
+И отдельно — image_prompt: сцена для AI-генерации картинки к посту (НЕ текст поста, а именно
+визуальная сцена). Требования:
+- На английском языке, 1–3 содержательных предложения.
+- Конкретный предметный образ, который передаёт СУТЬ темы поста буквально (не абстрактная
+  метафора вроде «глобальная сеть»), например: рука со смартфоном в ночном городе, человек за
+  ноутбуком в кафе, спутниковая тарелка на крыше, ряд серверных стоек, турист с телефоном в
+  аэропорту — то, что реально узнаваемо на картинке.
+- БЕЗ текста, букв, цифр, логотипов, надписей на картинке — только визуальная сцена.
+- Без названий брендов и конкретных людей.
+
 Ответь СТРОГО одним JSON-объектом без пояснений, переносы строк внутри значений экранируй как \\n:
-{{"cover_title": "...", "cover_subtitle": "...", "post": "..."}}"""
+{{"cover_title": "...", "cover_subtitle": "...", "post": "...", "image_prompt": "..."}}"""
 
     last_reason = "неизвестная ошибка"
     structured = True
@@ -568,34 +654,48 @@ def main():
         _fail(gen_error)
 
     meta = topic if topic else NEWS_META
+    cover_title = data.get("cover_title") or (topic["title"] if topic else article["title"])
+    style = next_image_style(state)
+    image_prompt = data.get("image_prompt") or f"{cover_title}. {data.get('cover_subtitle') or ''}"
+    cover, used_style = None, None
     try:
-        cover = generate_cover(
-            title=data.get("cover_title") or (topic["title"] if topic else article["title"]),
-            subtitle=data.get("cover_subtitle") or "",
-            palette=meta["palette"],
-            motif=meta["motif"],
-            seed=random.randint(0, 10 ** 9),
-        )
+        cover = generate_ai_cover(image_prompt, style)
+        used_style = style["name"]
+        log.info("AI-обложка готова (%s): %d байт", style["name"], len(cover))
     except Exception as e:
-        if dry_run:
-            raise
-        _fail(f"ошибка генерации обложки: {str(e)[:200]}")
-    log.info("Обложка готова: %d байт", len(cover))
+        log.warning("AI-обложка не удалась (%s) — fallback на процедурную: %s", style["name"], str(e)[:200])
+        try:
+            cover = generate_cover(
+                title=cover_title,
+                subtitle=data.get("cover_subtitle") or "",
+                palette=meta["palette"],
+                motif=meta["motif"],
+                seed=random.randint(0, 10 ** 9),
+            )
+            used_style = "процедурная (fallback)"
+        except Exception as e2:
+            if dry_run:
+                raise
+            _fail(f"ошибка генерации обложки (AI и fallback): {str(e2)[:200]}")
+    log.info("Обложка готова: %d байт, стиль: %s", len(cover), used_style)
 
     if dry_run:
         with open("/tmp/news_dry.png", "wb") as f:
             f.write(cover)
         print("── упоминание TuVPN:", "да" if promo else "нет")
+        print("── стиль обложки:", used_style)
+        print("── image_prompt:", data.get("image_prompt"))
         print("── cover_title:", data.get("cover_title"))
         print("── cover_subtitle:", data.get("cover_subtitle"))
         print("── post ──\n" + data["post"])
         return
 
     if topic:
-        meta_line = f"📋 Тема плана: <i>{html.escape(topic['title'])}</i>"
+        meta_line = f"📋 Тема плана: <i>{html.escape(topic['title'])}</i>\n🎨 Стиль: <i>{html.escape(used_style)}</i>"
     else:
         meta_line = (f"🔥 Горячая новость: <i>{html.escape(article['title'])}</i>\n"
-                     f'📡 {html.escape(article["source"])} · <a href="{article["link"]}">оригинал</a>')
+                     f'📡 {html.escape(article["source"])} · <a href="{article["link"]}">оригинал</a>\n'
+                     f"🎨 Стиль: <i>{html.escape(used_style)}</i>")
 
     if send_proposal(data, cover, meta_line):
         if article:
