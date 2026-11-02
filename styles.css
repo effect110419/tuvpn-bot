@@ -436,7 +436,7 @@ body::before {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  background: rgba(18,20,29,.78);
+  background: color-mix(in srgb, var(--bg-0) 78%, transparent);
   backdrop-filter: saturate(150%) blur(18px);
   -webkit-backdrop-filter: saturate(150%) blur(18px);
   border-bottom: 1px solid var(--border);
@@ -700,7 +700,7 @@ textarea.input { height: auto; min-height: 84px; padding: 10px 12px; resize: ver
 
 /* ===== CARDS ===== */
 .card {
-  background: linear-gradient(160deg, var(--bg-1), #161925);
+  background: var(--bg-1);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--sh-2);
@@ -734,7 +734,7 @@ textarea.input { height: auto; min-height: 84px; padding: 10px 12px; resize: ver
   margin-bottom: 22px;
 }
 .kpi {
-  background: linear-gradient(160deg, var(--bg-1), #161925);
+  background: var(--bg-1);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--sh-2);
@@ -1012,7 +1012,7 @@ table.tbl { width: 100%; border-collapse: collapse; }
 body.scroll-locked { overflow: hidden; }
 
 .modal {
-  background: linear-gradient(165deg, var(--bg-1), #14161f);
+  background: var(--bg-1);
   border: 1px solid var(--border-hi);
   border-radius: var(--r-xl);
   width: 100%;
@@ -1153,7 +1153,7 @@ body.scroll-locked { overflow: hidden; }
 .cmd {
   width: 100%;
   max-width: 580px;
-  background: linear-gradient(165deg, var(--bg-1), #14161f);
+  background: var(--bg-1);
   border: 1px solid var(--border-hi);
   border-radius: var(--r-xl);
   box-shadow: var(--sh-3), 0 0 0 1px rgba(124,140,255,.12);
@@ -1341,7 +1341,7 @@ body.scroll-locked { overflow: hidden; }
 }
 .login-bg.show { display: flex; }
 .login-box {
-  background: linear-gradient(165deg, var(--bg-1), #14161f);
+  background: var(--bg-1);
   border: 1px solid var(--border-hi);
   border-radius: var(--r-2xl);
   padding: 36px;
@@ -1425,7 +1425,7 @@ body.scroll-locked { overflow: hidden; }
   width: 100%;
 }
 .srv {
-  background: linear-gradient(160deg, var(--bg-1), #161925);
+  background: var(--bg-1);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--sh-2);
@@ -1643,7 +1643,7 @@ body.scroll-locked { overflow: hidden; }
   gap: 14px;
 }
 .source-card {
-  background: linear-gradient(160deg, var(--bg-1), #161925);
+  background: var(--bg-1);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--sh-2);
@@ -1914,7 +1914,7 @@ body.scroll-locked { overflow: hidden; }
 
 /* ==================== KPI CARD (marketing) ==================== */
 .kpi-card {
-  background: linear-gradient(160deg, var(--bg-1), #161925);
+  background: var(--bg-1);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--sh-2);
@@ -1961,7 +1961,7 @@ body.scroll-locked { overflow: hidden; }
   gap: 14px; margin-bottom: 22px;
 }
 .mon-card {
-  background: linear-gradient(160deg, var(--bg-1), #161925);
+  background: var(--bg-1);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--sh-2);
@@ -2000,7 +2000,7 @@ body.scroll-locked { overflow: hidden; }
   gap: 16px; margin-top: 8px;
 }
 .mon-chart-box {
-  background: linear-gradient(160deg, var(--bg-1), #161925);
+  background: var(--bg-1);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--sh-2);
@@ -2018,7 +2018,7 @@ body.scroll-locked { overflow: hidden; }
 
 /* ==================== BROADCAST HISTORY ==================== */
 .bc-hist-card {
-  background: linear-gradient(160deg, var(--bg-1), #161925);
+  background: var(--bg-1);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--sh-2);
@@ -2416,7 +2416,7 @@ body.scroll-locked { overflow: hidden; }
 .adm-item {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 13px 16px;
-  background: linear-gradient(160deg, var(--bg-1), #161925);
+  background: var(--bg-1);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   box-shadow: var(--sh-1);
@@ -2477,7 +2477,7 @@ body.scroll-locked { overflow: hidden; }
 @media (max-width: 900px) { .pulse-grid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 640px) { .pulse-grid { grid-template-columns: 1fr; } }
 .pulse-card {
-  background: linear-gradient(160deg, var(--bg-1), #161925);
+  background: var(--bg-1);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--sh-2);
