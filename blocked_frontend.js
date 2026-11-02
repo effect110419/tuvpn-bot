@@ -37,7 +37,7 @@ function renderBlocked() {
   host.innerHTML = `
     <div class="page-header">
       <div>
-        <div class="page-title">Заблокировавшие бота</div>
+        <div class="page-title">Блокировки бота</div>
         <div class="page-sub">Тихая проверка через chat action — пользователи не получают сообщений и не видят проверку. Очистка удаляет пользователя полностью: со всех VPN-серверов и из всех таблиц БД.</div>
       </div>
     </div>

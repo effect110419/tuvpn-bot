@@ -248,8 +248,8 @@ function installPermClickGuard() {
 
 function showNoPermModal(perm) {
   // подставляем красивое название действия из state.sections
-  let actionLabel = perm;
-  if (state.sections) {
+  let actionLabel = perm || 'это действие доступно только суперадмину';
+  if (perm && state.sections) {
     for (const sec of Object.values(state.sections)) {
       if (sec.actions && sec.actions[perm]) { actionLabel = sec.actions[perm]; break; }
       if (sec.view_perm === perm) { actionLabel = sec.title; break; }
@@ -258,7 +258,7 @@ function showNoPermModal(perm) {
   const lbl = document.getElementById('noPermAction');
   if (lbl) lbl.textContent = actionLabel;
   const key = document.getElementById('noPermKey');
-  if (key) key.textContent = perm;
+  if (key) key.textContent = perm || '';
   openModal('noPermModal');
 }
 window.showNoPermModal = showNoPermModal;
@@ -559,6 +559,11 @@ async function sbGet(table, query = '') {
     showLogin();
     return [];
   }
+  if (r.status === 403) {
+    const body = await _safeJson(r);
+    showNoPermModal(body.required_permission || '');
+    return [];
+  }
   const body = await _safeJson(r);
   if (!body.success) {
     console.error(`sbGet(${table}) failed:`, body);
@@ -575,6 +580,11 @@ async function sbInsert(table, data) {
     body: JSON.stringify(data),
   });
   if (r.status === 401) { showLogin(); return null; }
+  if (r.status === 403) {
+    const body = await _safeJson(r);
+    showNoPermModal(body.required_permission || '');
+    return null;
+  }
   const body = await _safeJson(r);
   if (!body.success) {
     console.error(`sbInsert(${table}) failed:`, body);
@@ -591,6 +601,11 @@ async function sbUpdate(table, filter, data) {
     body: JSON.stringify(data),
   });
   if (r.status === 401) { showLogin(); return null; }
+  if (r.status === 403) {
+    const body = await _safeJson(r);
+    showNoPermModal(body.required_permission || '');
+    return null;
+  }
   const body = await _safeJson(r);
   if (!body.success) {
     console.error(`sbUpdate(${table}) failed:`, body);
@@ -606,6 +621,11 @@ async function sbDelete(table, filter) {
     headers: { 'Content-Type': 'application/json' },
   });
   if (r.status === 401) { showLogin(); return null; }
+  if (r.status === 403) {
+    const body = await _safeJson(r);
+    showNoPermModal(body.required_permission || '');
+    return null;
+  }
   const body = await _safeJson(r);
   if (!body.success) {
     console.error(`sbDelete(${table}) failed:`, body);
@@ -625,6 +645,13 @@ async function proxy(path, opts = {}) {
     // Сессия истекла — на экран логина
     showLogin();
     return { success: false, error: 'unauthorized' };
+  }
+  if (r.status === 403) {
+    // Бэкенд отказал по правам — показываем ту же дружелюбную модалку, что и
+    // проактивная проверка data-perm, вместо сырого toast('Ошибка: forbidden')
+    const body = await _safeJson(r);
+    showNoPermModal(body.required_permission || '');
+    return body;
   }
   return _safeJson(r);
 }
@@ -2233,7 +2260,7 @@ function renderSubs() {
         <option value="all">Все</option>
       </select>
       <select class="filter" id="subsDevFilter">
-        <option value="all">Все тарифы</option>
+        <option value="all">Все устройства</option>
         <option value="1">1 устройство</option>
         <option value="2">2 устройства</option>
         <option value="5">5 устройств</option>
