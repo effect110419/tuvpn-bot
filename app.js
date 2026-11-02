@@ -1123,18 +1123,86 @@ function closeAlertsDrop() {
   if (d) d.style.display = 'none';
 }
 
-/* ===================== MODAL HELPERS ===================== */
+/* ===================== MODAL STACK =====================
+   Единый механизм для всех .modal-bg: стек открытых модалок с
+   инкрементальным z-index, затемнение нижних слоёв, блокировка скролла
+   body по счётчику (а не булеву — чтобы вложенные модалки не расходились),
+   focus trap по Tab внутри верхней модалки, восстановление фокуса на
+   элемент-триггер при закрытии. Esc и клик по фону закрывают только
+   верхнюю модалку стека. */
+const MODAL_Z_BASE = 100;
+const MODAL_Z_STEP = 2;
+state.modalStack = [];
+state.scrollLockCount = 0;
+
+// Счётчик, а не булев класс — т.к. блокировать скролл могут модалка И
+// командная палитра одновременно (у неё свой z-index 200, свой стек).
+function _lockScroll() { if (state.scrollLockCount++ === 0) document.body.classList.add('scroll-locked'); }
+function _unlockScroll() { if (--state.scrollLockCount <= 0) { state.scrollLockCount = 0; document.body.classList.remove('scroll-locked'); } }
+
+function _topModalId() {
+  const top = state.modalStack[state.modalStack.length - 1];
+  return top ? top.id : null;
+}
+
+function _updateModalDimming() {
+  const lastIdx = state.modalStack.length - 1;
+  state.modalStack.forEach((entry, i) => {
+    const dimmed = i !== lastIdx;
+    entry.el.classList.toggle('modal-dimmed', dimmed);
+    if (dimmed) entry.el.setAttribute('aria-hidden', 'true'); else entry.el.removeAttribute('aria-hidden');
+  });
+}
+
+function _focusableIn(el) {
+  return $$('button, a[href], input:not([type=hidden]):not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])', el);
+}
+
+function _trapModalTab(e) {
+  if (e.key !== 'Tab') return;
+  const topId = _topModalId();
+  if (!topId) return;
+  const el = $('#' + topId);
+  if (!el) return;
+  const focusable = _focusableIn(el);
+  if (!focusable.length) return;
+  const first = focusable[0], last = focusable[focusable.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+document.addEventListener('keydown', _trapModalTab);
+
 function openModal(id) {
   const m = $('#' + id);
   if (!m) return;
+  if (state.modalStack.some(e => e.id === id)) return; // уже открыта — не дублируем в стеке
+  const entry = { id, el: m, prevFocus: document.activeElement };
+  state.modalStack.push(entry);
+  document.body.appendChild(m); // гарантируем верх DOM-порядка доп. к z-index
+  m.style.zIndex = String(MODAL_Z_BASE + state.modalStack.length * MODAL_Z_STEP);
   m.classList.add('open');
-  // Focus first input
+  if (!m.hasAttribute('role')) m.setAttribute('role', 'dialog');
+  m.setAttribute('aria-modal', 'true');
+  _updateModalDimming();
+  _lockScroll();
   setTimeout(() => {
     const inp = m.querySelector('input:not([type=hidden]):not([disabled]), select, textarea');
-    if (inp) inp.focus();
+    if (inp) inp.focus(); else { const b = m.querySelector('button'); if (b) b.focus(); }
   }, 50);
 }
-function closeModal(id) { $('#' + id).classList.remove('open'); }
+
+function closeModal(id) {
+  const m = $('#' + id);
+  const idx = state.modalStack.findIndex(e => e.id === id);
+  if (idx === -1) { if (m) m.classList.remove('open', 'modal-dimmed'); return; }
+  const [entry] = state.modalStack.splice(idx, 1);
+  entry.el.classList.remove('open', 'modal-dimmed');
+  entry.el.removeAttribute('aria-hidden');
+  entry.el.style.zIndex = '';
+  _updateModalDimming();
+  _unlockScroll();
+  if (entry.prevFocus && document.body.contains(entry.prevFocus)) entry.prevFocus.focus();
+}
 
 function showConfirm({ title = 'Подтвердить', message = '', okText = 'Подтвердить', cancelText = 'Отмена', danger = false } = {}) {
   return new Promise(resolve => {
@@ -1149,7 +1217,7 @@ function showConfirm({ title = 'Подтвердить', message = '', okText = 
 
     let _mdTarget = null;
     function cleanup(result) {
-      modal.classList.remove('open');
+      closeModal('confirmModal');
       okBtn.removeEventListener('click', onOk);
       cancelBtn.removeEventListener('click', onCancel);
       modal.removeEventListener('mousedown', onMd);
@@ -1168,14 +1236,14 @@ function showConfirm({ title = 'Подтвердить', message = '', okText = 
     modal.addEventListener('mousedown', onMd);
     modal.addEventListener('click', onBd);
     document.addEventListener('keydown', onKey);
-    modal.classList.add('open');
+    openModal('confirmModal');
     setTimeout(() => cancelBtn.focus(), 50);
   });
 }
 
 function closeAnyModal() {
-  $$('.modal-bg.open').forEach(m => m.classList.remove('open'));
-  $('#cmdPalette').classList.remove('open');
+  while (state.modalStack.length) closeModal(state.modalStack[state.modalStack.length - 1].id);
+  closeCmd();
 }
 
 /* ===================== SHEET ===================== */
@@ -1281,13 +1349,27 @@ function highlightCmdActive() {
 }
 
 function openCmd() {
+  if ($('#cmdPalette').classList.contains('open')) return;
   $('#cmdPalette').classList.add('open');
   $('#cmdInput').value = '';
   state.cmdActiveIdx = 0;
   renderCmdList();
+  _lockScroll();
   setTimeout(() => $('#cmdInput').focus(), 50);
 }
-function closeCmd() { $('#cmdPalette').classList.remove('open'); }
+function closeCmd() {
+  if (!$('#cmdPalette').classList.contains('open')) return;
+  $('#cmdPalette').classList.remove('open');
+  _unlockScroll();
+}
+// Клик по фону палитры закрывает её — как у обычных модалок
+(function bindCmdBackdrop() {
+  const bg = document.getElementById('cmdPalette');
+  if (!bg) return;
+  let _mdTarget = null;
+  bg.addEventListener('mousedown', (e) => { _mdTarget = e.target; });
+  bg.addEventListener('click', (e) => { if (e.target === bg && _mdTarget === bg) closeCmd(); _mdTarget = null; });
+})();
 
 /* ===================== KEYBOARD ===================== */
 function bindShortcuts() {
@@ -1302,11 +1384,13 @@ function bindShortcuts() {
       return;
     }
 
-    // ESC — close everything
+    // ESC — закрывает верхнюю модалку стека (не первую по DOM)
     if (e.key === 'Escape') {
       if ($('#cmdPalette').classList.contains('open')) { closeCmd(); return; }
-      const openModalEl = $('.modal-bg.open');
-      if (openModalEl) { openModalEl.classList.remove('open'); return; }
+      const topId = _topModalId();
+      // confirmModal закрывает сам себя через showConfirm() — там нужен resolve(false)
+      if (topId && topId !== 'confirmModal') { closeModal(topId); return; }
+      if (topId === 'confirmModal') return;
     }
 
     // Inside cmd palette
@@ -1344,8 +1428,9 @@ function bindModalClicks() {
     let _mdTarget = null;
     bg.addEventListener('mousedown', (e) => { _mdTarget = e.target; });
     bg.addEventListener('click', (e) => {
-      // закрываем только если mousedown тоже был на фоне (не drag из модалки)
-      if (e.target === bg && _mdTarget === bg) bg.classList.remove('open');
+      // закрываем только если mousedown тоже был на фоне (не drag из модалки),
+      // и только если это верхняя модалка — дальние слои недоступны для кликов (pointer-events:none у .modal-dimmed)
+      if (e.target === bg && _mdTarget === bg && _topModalId() === bg.id) closeModal(bg.id);
       _mdTarget = null;
     });
   });
@@ -1353,7 +1438,7 @@ function bindModalClicks() {
     const closeBtn = e.target.closest('[data-close]');
     if (closeBtn) {
       const bg = closeBtn.closest('.modal-bg');
-      if (bg) bg.classList.remove('open');
+      if (bg) closeModal(bg.id);
     }
   });
 }

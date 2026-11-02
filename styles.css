@@ -916,6 +916,21 @@ table.tbl { width: 100%; border-collapse: collapse; }
 .modal-bg.open { display: flex; }
 @keyframes bgIn { from { opacity: 0; } to { opacity: 1; } }
 
+/* Нижний слой стека модалок — не кликабелен, затемнён и чуть уменьшен,
+   чтобы верхняя модалка читалась как активная (единый механизм, Этап 3) */
+.modal-bg.modal-dimmed { pointer-events: none; }
+.modal-bg.modal-dimmed::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(5,6,10,.45);
+}
+.modal-bg.modal-dimmed .modal { transform: scale(.98); transition: transform .15s ease; }
+
+/* Блокировка скролла body, пока открыта хотя бы одна модалка/палитра —
+   счётчик в JS (_lockScroll/_unlockScroll), а не булев класс */
+body.scroll-locked { overflow: hidden; }
+
 .modal {
   background: linear-gradient(165deg, var(--bg-1), #14161f);
   border: 1px solid var(--border-hi);
@@ -2197,30 +2212,6 @@ table.tbl { width: 100%; border-collapse: collapse; }
 .fund-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; }
 .fund-label { color: var(--fg-2); }
 .fund-amount { font-family: var(--font-mono); color: var(--fg); }
-
-/* ==================== MAP MODAL ==================== */
-.map-point-sub { font-size: 12px; color: var(--fg-3); margin-top: 2px; }
-.map-point-body { max-height: 320px; overflow-y: auto; }
-
-.leaflet-popup-content-wrapper {
-  background: linear-gradient(160deg, var(--bg-2), var(--bg-1));
-  color: var(--fg);
-  border-radius: var(--r-md);
-  box-shadow: var(--sh-3);
-}
-.leaflet-popup-tip { background: var(--bg-1); }
-.leaflet-popup-content { font-family: var(--font-sans); font-size: 12.5px; }
-.leaflet-container a.leaflet-popup-close-button { color: var(--fg-3); }
-.leaflet-container a.leaflet-popup-close-button:hover { color: var(--fg); }
-.marker-cluster-small, .marker-cluster-medium, .marker-cluster-large {
-  background: var(--accent-dim);
-}
-.marker-cluster-small div, .marker-cluster-medium div, .marker-cluster-large div {
-  background: var(--accent-grad);
-  color: #fff;
-  font-family: var(--font-sans);
-  font-weight: 700;
-}
 
 /* ==================== RECEIPTS (misc) ==================== */
 .log-error { color: var(--red); font-size: 11px; font-family: var(--font-mono); }
