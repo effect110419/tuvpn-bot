@@ -1347,6 +1347,9 @@ table.tbl { width: 100%; border-collapse: collapse; }
   font-size: 24px;
   line-height: 1;
 }
+/* SVG-флаги (flag-icons) вместо юникод-эмодзи — не рендерятся на Windows */
+.fi { border-radius: 3px; vertical-align: middle; box-shadow: 0 0 0 1px rgba(0,0,0,.15); }
+.flag-fallback { display: inline-block; vertical-align: middle; opacity: .6; }
 .srv-name {
   font-size: 14.5px;
   font-weight: 700;

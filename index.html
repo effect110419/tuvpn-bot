@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
 <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" crossorigin="">
 <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" crossorigin="">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flag-icons@7.2.3/css/flag-icons.min.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer crossorigin=""></script>
 <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js" defer crossorigin=""></script>
 <!-- styles.css загружается последним, чтобы наш клэй-скин Leaflet-попапов не перебивался дефолтными стилями Leaflet той же специфичности -->
@@ -1052,13 +1053,7 @@
       <div class="field-row">
         <div class="field"><label class="label">Дата</label><input id="finExpenseDate" type="date" class="input"></div>
         <div class="field"><label class="label">Категория</label>
-          <select id="finExpenseCategory" class="select">
-            <option value="servers">🖥 Серверы</option>
-            <option value="domains">🌐 Домены</option>
-            <option value="ads">📢 Реклама</option>
-            <option value="dev">💻 Разработка</option>
-            <option value="other">🔧 Прочее</option>
-          </select>
+          <select id="finExpenseCategory" class="select"></select>
         </div>
       </div>
       <div class="field"><label class="label">Описание</label><input id="finExpenseDesc" class="input" placeholder="Аренда сервера DE-2 на месяц"></div>
@@ -1116,13 +1111,7 @@
     <div class="modal-body">
       <input type="hidden" id="finPlanId">
       <div class="field"><label class="label">Категория</label>
-        <select id="finPlanCategory" class="select">
-          <option value="servers">🖥 Серверы</option>
-          <option value="domains">🌐 Домены</option>
-          <option value="ads">📢 Реклама</option>
-          <option value="dev">💻 Разработка</option>
-          <option value="other">🔧 Прочее</option>
-        </select>
+        <select id="finPlanCategory" class="select"></select>
       </div>
       <div class="field"><label class="label">Что купить</label><input id="finPlanDesc" class="input" placeholder="Новый сервер в UK"></div>
       <div class="field"><label class="label">Планируемая дата</label><input id="finPlanDate" type="date" class="input"></div>

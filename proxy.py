@@ -4703,6 +4703,7 @@ def monitor_latest():
                 "code": code,
                 "name": srv.get("country_name", code),
                 "flag": srv.get("country_flag", ""),
+                "country_code": srv.get("country_code", ""),
                 "ip": srv.get("server_ip", ""),
                 "sni": srv.get("sni", ""),
                 "health": health,
@@ -4743,7 +4744,7 @@ def monitor_incidents():
         from datetime import timedelta
         cutoff = (datetime.utcnow() - timedelta(days=days)).isoformat()
 
-        servers_r = sb.table("servers").select("code,country_name,country_flag").eq("is_active", True).execute()
+        servers_r = sb.table("servers").select("code,country_name,country_flag,country_code").eq("is_active", True).execute()
         servers = {s["code"]: s for s in (servers_r.data or [])}
 
         incidents = []
@@ -4784,6 +4785,7 @@ def monitor_incidents():
             s = servers.get(inc["server_code"], {})
             inc["server_name"] = s.get("country_name")
             inc["flag"] = s.get("country_flag")
+            inc["country_code"] = s.get("country_code")
             inc["ongoing"] = inc["ended_at"] is None
 
         incidents.sort(key=lambda i: i["started_at"], reverse=True)
@@ -5080,7 +5082,7 @@ def dashboard_pulse():
         now = datetime.utcnow()
 
         # Серверы (последняя проверка здоровья по каждому активному)
-        servers_r = sb.table("servers").select("code,country_name,country_flag").eq("is_active", True).order("sort_order").execute()
+        servers_r = sb.table("servers").select("code,country_name,country_flag,country_code").eq("is_active", True).order("sort_order").execute()
         servers_out = []
         for srv in (servers_r.data or []):
             code = srv["code"]
@@ -5088,6 +5090,7 @@ def dashboard_pulse():
             h = h_r.data[0] if h_r.data else {}
             servers_out.append({
                 "code": code, "name": srv.get("country_name", code), "flag": srv.get("country_flag", ""),
+                "country_code": srv.get("country_code", ""),
                 "is_up": h.get("is_up"), "latency_ms": h.get("latency_ms"),
             })
 

@@ -277,6 +277,14 @@ const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const esc = s => String(s == null ? '' : s)
   .replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// SVG-флаг через flag-icons по ISO-коду страны вместо эмодзи (не рендерится на Windows).
+// Если кода нет — безликая глобус-иконка, а не квадрат-заглушка.
+function flagIcon(countryCode, label) {
+  const code = String(countryCode || '').trim().toLowerCase();
+  if (!/^[a-z]{2}$/.test(code)) return `<span class="flag-fallback" title="${esc(label || '')}">${ICONS.globe || '🌍'}</span>`;
+  return `<span class="fi fi-${code}" title="${esc(label || '')}"></span>`;
+}
+
 const num = n => (n == null ? '—' : Number(n).toLocaleString('ru-RU'));
 const money = n => (n == null ? '—' : Number(n).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₽');
 
@@ -2843,7 +2851,7 @@ function renderServerGrid() {
     return `<div class="srv ${status === 'dn' ? 'is-down' : ''}" data-sid="${s.id}">
       <div class="srv-head">
         <div style="display:flex;gap:10px;align-items:center;min-width:0">
-          <div class="srv-flag">${esc(s.country_flag || '🌍')}</div>
+          <div class="srv-flag">${flagIcon(s.country_code, s.country_name)}</div>
           <div style="min-width:0">
             <div class="srv-name">${esc(s.country_name || s.code)}</div>
             <div class="srv-code">${esc(s.code)} · ${esc(s.country_code || '')}</div>
@@ -3016,7 +3024,7 @@ async function deleteServerFromModal() {
   if (!sid) return;
   const s = state.servers.find(x => String(x.id) === String(sid));
   if (!s) return;
-  if (!await showConfirm({ title: 'Удалить сервер', message: `Удалить сервер ${s.country_flag} ${s.country_name}?\n\nЭто действие необратимо. Существующие клиенты на этом сервере останутся, но в новые подписки он попадать не будет.`, okText: 'Удалить', danger: true })) return;
+  if (!await showConfirm({ title: 'Удалить сервер', message: `Удалить сервер «${s.country_name}»?\n\nЭто действие необратимо. Существующие клиенты на этом сервере останутся, но в новые подписки он попадать не будет.`, okText: 'Удалить', danger: true })) return;
 
   try {
     const r = await proxy(`/admin-api/servers/${sid}`, { method: 'DELETE' });
@@ -3052,14 +3060,14 @@ async function cleanupServer(sid) {
   if (!s) return;
   if (!await showConfirm({
     title: 'Очистить стейловых клиентов',
-    message: `Удалить с ${s.country_flag || ''} ${s.country_name} всех клиентов которых нет в активных подписках?\n\nЭто выровняет счётчик до числа реально активных пользователей. Обратной операции нет.`,
+    message: `Удалить с «${s.country_name}» всех клиентов которых нет в активных подписках?\n\nЭто выровняет счётчик до числа реально активных пользователей. Обратной операции нет.`,
     okText: 'Очистить', danger: true
   })) return;
   toast('Очистка запущена...');
   try {
     const r = await proxy(`/admin-api/servers/${sid}/cleanup`, { method: 'POST' });
     if (!r.success) { toast('Ошибка: ' + (r.error || 'unknown'), 'error'); return; }
-    const label = `${s.country_flag || ''} ${s.country_name}`;
+    const label = s.country_name;
     pollSyncJob(r.job_id, label, (res) => {
       if (res.removed != null) {
         toast(`${label}: удалено ${res.removed} стейловых, осталось ${res.active_in_db} активных`);
@@ -3106,13 +3114,13 @@ async function pollSyncJob(jobId, label, onDone) {
 async function syncServer(sid) {
   const s = state.servers.find(x => String(x.id) === String(sid));
   if (!s) return;
-  if (!await showConfirm({ title: 'Синхронизация сервера', message: `Синхронизировать ${s.country_flag || ''} ${s.country_name}?\n\nНа этот сервер будут добавлены все активные подписки, которых там ещё нет. Существующие — обновлены (срок действия).`, okText: 'Синхронизировать' })) return;
+  if (!await showConfirm({ title: 'Синхронизация сервера', message: `Синхронизировать «${s.country_name}»?\n\nНа этот сервер будут добавлены все активные подписки, которых там ещё нет. Существующие — обновлены (срок действия).`, okText: 'Синхронизировать' })) return;
 
   toast('Синхронизация запущена...');
   try {
     const r = await proxy(`/admin-api/servers/${sid}/sync`, { method: 'POST' });
     if (!r.success) { toast('Ошибка: ' + (r.error || 'unknown'), 'error'); return; }
-    const label = `${s.country_flag || ''} ${s.country_name}`;
+    const label = s.country_name;
     pollSyncJob(r.job_id, label, (res) => {
       toast(`${label}: ${res.ok}/${res.total} синхронизировано${res.failed ? `, ошибок: ${res.failed}` : ''}`);
       if (res.failed && res.failures) console.warn('Sync failures:', res.failures);
@@ -4118,7 +4126,7 @@ async function loadMonitorLatest() {
       return `<div class="mon-card ${up ? '' : 'mon-card-down'}">
         <div class="mon-card-head">
           <span class="mon-dot ${dot}"></span>
-          <span class="mon-card-name">${esc(s.flag || '')} ${esc(s.name || s.code)}</span>
+          <span class="mon-card-name">${flagIcon(s.country_code, s.name)} ${esc(s.name || s.code)}</span>
           <span class="mon-card-status">${statusText}</span>
         </div>
         <div class="mon-card-ip">${esc(s.ip || '')}</div>
@@ -4158,7 +4166,7 @@ async function loadMonitorIncidents() {
       <thead><tr><th>Сервер</th><th>Начало</th><th>Конец</th><th>Длительность</th><th>Причина</th></tr></thead>
       <tbody>${incidents.map(i => `
         <tr class="${i.ongoing ? 'mon-incident-ongoing' : ''}">
-          <td>${esc(i.flag || '')} ${esc(i.server_name || i.server_code)}</td>
+          <td>${flagIcon(i.country_code, i.server_name)} ${esc(i.server_name || i.server_code)}</td>
           <td class="mono">${new Date(i.started_at).toLocaleString('ru-RU')}</td>
           <td class="mono">${i.ongoing ? '<span class="tag tag-red">ещё не восстановлен</span>' : new Date(i.ended_at).toLocaleString('ru-RU')}</td>
           <td>${_monDurationLabel(i.duration_min)}</td>
@@ -4369,7 +4377,7 @@ async function loadPulse() {
       const lat = s.latency_ms != null ? s.latency_ms + 'мс' : '—';
       return `<div class="pulse-srv">
         <span class="mon-dot ${cls}"></span>
-        <span class="pulse-srv-flag">${esc(s.flag || '')}</span>
+        <span class="pulse-srv-flag">${flagIcon(s.country_code, s.name)}</span>
         <span class="pulse-srv-name">${esc(s.name || s.code)}</span>
         <span class="pulse-srv-lat">${lat}</span>
       </div>`;
@@ -5228,7 +5236,7 @@ async function sendReceipt() {
 /* ============ FINANCE & ROLES — REBUILD в стиле проекта ============== */
 /* ===================================================================== */
 
-// Категории расходов
+// Категории расходов — единственный источник, селекты в модалках заполняются из него
 const EXPENSE_CATEGORIES = {
   servers: { label: '🖥 Серверы', color: '#4fc4cf' },
   domains: { label: '🌐 Домены', color: '#9b8fff' },
@@ -5236,6 +5244,12 @@ const EXPENSE_CATEGORIES = {
   dev:     { label: '💻 Разработка', color: '#4fcf78' },
   other:   { label: '🔧 Прочее', color: '#94a3b8' },
 };
+
+function fillExpenseCategorySelect(selectEl) {
+  if (!selectEl) return;
+  selectEl.innerHTML = Object.entries(EXPENSE_CATEGORIES)
+    .map(([cat, meta]) => `<option value="${cat}">${meta.label}</option>`).join('');
+}
 
 // Группы прав для UI
 
@@ -5285,6 +5299,7 @@ async function confirmDeleteExpense(id) {
 function openPlannedModal() {
   $('#finPlanId').value = '';
   $('#finPlanDate').value = '';
+  fillExpenseCategorySelect($('#finPlanCategory'));
   $('#finPlanCategory').value = 'servers';
   $('#finPlanDesc').value = '';
   $('#finPlanAmount').value = '';
@@ -5791,6 +5806,7 @@ function openExpenseModal(existing) {
   $('#finExpenseModalTitle').textContent = existing ? 'Редактировать расход' : 'Добавить расход';
   $('#finExpenseId').value = existing?.id || '';
   $('#finExpenseDate').value = existing?.expense_date || new Date().toISOString().slice(0,10);
+  fillExpenseCategorySelect($('#finExpenseCategory'));
   $('#finExpenseCategory').value = existing?.category || 'servers';
   $('#finExpenseDesc').value = existing?.description || '';
   $('#finExpenseAmount').value = existing?.amount || '';
