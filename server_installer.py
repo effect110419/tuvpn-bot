@@ -12,6 +12,7 @@ import re
 import time
 import json
 import uuid
+import base64
 import secrets
 import string
 import socket
@@ -227,6 +228,8 @@ class ServerInstaller:
             self._log("✓ Базовые пакеты установлены")
 
             # 4. Hostname
+            # code_slug валидируется в /admin-api/install_server (regex ^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$)
+            # до создания этой установки — здесь не может оказаться shell-спецсимволов.
             slug = self.state.get("code_slug") or "vpn"
             self._ssh_run(f"hostnamectl set-hostname vpn-{slug} 2>/dev/null || true", check=False)
 
@@ -546,7 +549,14 @@ class ServerInstaller:
         return results
 
     def _apply_reality_target(self, host: str):
-        """Меняет target и serverNames в БД 3X-UI."""
+        """Меняет target и serverNames в БД 3X-UI.
+        host приходит из REALITY_TARGET_CANDIDATES (проверяется вызывающей стороной —
+        /admin-api/install_server/<uuid>/select_target), но код здесь всё равно не доверяет
+        этому и передаёт его через base64, а не через f-string в shell-команду: обычная
+        подстановка `python3 -c "{py_code}"` ломается на любом `"` внутри host и даёт
+        command injection на только что установленном сервере с root-доступом."""
+        if host not in REALITY_TARGET_CANDIDATES:
+            raise ValueError(f"host {host!r} не входит в REALITY_TARGET_CANDIDATES")
         self._log(f"Применяю target: {host}")
         py_code = (
             "import sqlite3,json; "
@@ -561,7 +571,8 @@ class ServerInstaller:
             "c.commit(); c.close(); "
             "print('OK')"
         )
-        self._ssh_run(f"python3 -c \"{py_code}\"", timeout=15)
+        py_code_b64 = base64.b64encode(py_code.encode()).decode()
+        self._ssh_run(f"echo {py_code_b64} | base64 -d | python3 -", timeout=15)
         self._ssh_run("x-ui restart-xray", check=False)
         time.sleep(3)
         self._log(f"✓ Target применён: {host}")
