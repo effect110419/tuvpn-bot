@@ -57,17 +57,22 @@ def test_admin_user_item_404_when_missing(client, login_as, proxy):
 
 
 # ───────────────────────── легаси-эндпоинты удалены ─────────────────────────
+# Ответ 405, не 404: в proxy.py есть catch-all OPTIONS-маршрут
+# @app.route('/admin-api/<path:path>', methods=['OPTIONS']) для CORS preflight
+# на любой /admin-api/* путь — он "матчит" путь, но не POST, поэтому Werkzeug
+# корректно отвечает Method Not Allowed, а не Not Found. Эндпоинта для POST
+# по-прежнему нет — это и проверяем.
 
 def test_legacy_broadcast_endpoint_removed(client, login_as, proxy):
     headers = _as_superadmin(proxy, login_as)
     r = client.post("/admin-api/broadcast", headers=headers, json={"text": "x"})
-    assert r.status_code == 404
+    assert r.status_code == 405
 
 
 def test_legacy_fix_user_endpoint_removed(client, login_as, proxy):
     headers = _as_superadmin(proxy, login_as)
     r = client.post("/admin-api/fix_user/123", headers=headers)
-    assert r.status_code == 404
+    assert r.status_code == 405
 
 
 # ───────────────────────── новые/починенные эндпоинты ─────────────────────────

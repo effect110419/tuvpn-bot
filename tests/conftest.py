@@ -53,12 +53,19 @@ def client(proxy):
 
 
 @pytest.fixture
-def login_as(proxy, monkeypatch):
-    """Возвращает функцию login_as(tg_id) -> headers. Передать результат как
-    headers=login_as(tg_id) в client.get/post/... — тест-клиент прикинется
-    вошедшим под этим tg_id, минуя реальную проверку сессии в БД (её
-    тестирует get_session_by_token отдельно, не каждый RBAC-тест)."""
+def login_as(proxy, client, monkeypatch):
+    """Возвращает функцию login_as(tg_id) -> headers (сейчас всегда {} — только
+    для обратной совместимости с тестами, которые потом добавляют в этот dict
+    свои заголовки, напр. headers["Origin"] = "..."). Сама авторизация делается
+    через client.set_cookie(): Werkzeug test client в этой версии не парсит
+    сырой заголовок "Cookie" из headers= в request.cookies (проверено отладкой
+    при первом реальном прогоне этого набора тестов — раньше никогда не
+    запускался, см. FINAL_REPORT.md), поэтому используем его официальный API.
+    Тест-клиент прикинется вошедшим под этим tg_id, минуя реальную проверку
+    сессии в БД (её тестирует get_session_by_token отдельно, не каждый
+    RBAC-тест)."""
     def _login(tg_id: int):
         monkeypatch.setattr(proxy, "_get_session_cached", lambda token: {"id": 1, "tg_id": tg_id})
-        return {"Cookie": "admin_session=fake-session-token"}
+        client.set_cookie("admin_session", "fake-session-token")
+        return {}
     return _login
