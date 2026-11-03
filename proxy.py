@@ -3572,6 +3572,197 @@ def register_receipt(pay_id):
         return jsonify({"success": False, "error": _err(e)}), 500
 
 
+def _search_or_clause(fields, search: str) -> str:
+    """Собирает OR-условие ilike по текстовым полям + eq по числовому id,
+    если search состоит только из цифр. '%'/',' вырезаются — ломают синтаксис
+    PostgREST or=(...)."""
+    safe = search.replace(",", " ").replace("%", "").replace("(", "").replace(")", "").strip()
+    parts = [f"{f}.ilike.%{safe}%" for f in fields]
+    if search.strip().isdigit():
+        parts.insert(0, f"user_id.eq.{search.strip()}")
+    return ",".join(parts)
+
+
+@app.route('/admin-api/users_list', methods=['GET', 'OPTIONS'])
+@require_perm("view_users")
+def users_list():
+    """Серверная пагинация/фильтрация/поиск для страницы «Пользователи» —
+    раньше весь список грузился целиком и листался на фронте. limit/offset
+    + фильтры считаются на бэке; кросс-табличные фильтры (активная подписка,
+    платили ли, есть ли устройство, привёл ли рефералов) по очереди достают
+    id-множество из нужной таблицы и сужают запрос .in_()/.not_.in_().
+    При текущем масштабе проекта (не миллионы юзеров) это достаточно быстро;
+    если вырастет — см. AUDIT.md, напрашивается Postgres VIEW/RPC."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    try:
+        page = max(0, int(request.args.get('page', 0)))
+        limit = min(200, max(1, int(request.args.get('limit', 50))))
+        search = (request.args.get('search') or '').strip()
+        filt = request.args.get('filter', 'all')
+        campaign = request.args.get('campaign', 'all')
+        now_iso = datetime.utcnow().isoformat()
+
+        q = sb.table('users').select('*', count='exact')
+
+        if campaign == 'direct':
+            q = q.is_('campaign_code', 'null')
+        elif campaign != 'all':
+            q = q.eq('campaign_code', campaign)
+
+        if filt == 'new_7d':
+            q = q.gte('created_at', (datetime.utcnow() - timedelta(days=7)).isoformat())
+        elif filt == 'referred':
+            q = q.not_.is_('referrer_id', 'null')
+        elif filt == 'bonus':
+            q = q.gt('bonus_days', 0)
+        elif filt == 'active':
+            r = sb.table('subscriptions').select('user_id').eq('status', 'active').gt('expires_at', now_iso).execute()
+            ids = list({row['user_id'] for row in (r.data or [])})
+            if not ids:
+                return jsonify({"success": True, "data": [], "total": 0})
+            q = q.in_('user_id', ids)
+        elif filt == 'none':
+            r = sb.table('subscriptions').select('user_id').eq('status', 'active').gt('expires_at', now_iso).execute()
+            ids = list({row['user_id'] for row in (r.data or [])})
+            if ids:
+                q = q.not_.in_('user_id', ids)
+        elif filt == 'paid':
+            r = sb.table('payments').select('user_id').eq('status', 'succeeded').execute()
+            ids = list({row['user_id'] for row in (r.data or [])})
+            if not ids:
+                return jsonify({"success": True, "data": [], "total": 0})
+            q = q.in_('user_id', ids)
+        elif filt == 'trial_only':
+            r = sb.table('payments').select('user_id').eq('status', 'succeeded').execute()
+            ids = list({row['user_id'] for row in (r.data or [])})
+            if ids:
+                q = q.not_.in_('user_id', ids)
+        elif filt == 'no_device':
+            r = sb.table('user_devices').select('user_id').eq('is_active', True).execute()
+            ids = list({row['user_id'] for row in (r.data or [])})
+            if ids:
+                q = q.not_.in_('user_id', ids)
+        elif filt == 'is_referrer':
+            r = sb.table('referrals').select('referrer_id').execute()
+            ids = list({row['referrer_id'] for row in (r.data or [])})
+            if not ids:
+                return jsonify({"success": True, "data": [], "total": 0})
+            q = q.in_('user_id', ids)
+
+        if search:
+            q = q.or_(_search_or_clause(['username', 'first_name', 'last_name'], search))
+
+        q = q.order('created_at', desc=True).range(page * limit, page * limit + limit - 1)
+        r = q.execute()
+        return jsonify({"success": True, "data": r.data or [], "total": r.count or 0})
+    except Exception as e:
+        return jsonify({"success": False, "error": _err(e)}), 500
+
+
+@app.route('/admin-api/subs_list', methods=['GET', 'OPTIONS'])
+@require_perm("view_users")
+def subs_list():
+    """Серверная пагинация для страницы «Подписки» — тот же принцип, что и
+    users_list. Поиск по имени идёт через users (у subscriptions нет текстовых
+    полей для имени), остальное — прямые колонки subscriptions."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    try:
+        page = max(0, int(request.args.get('page', 0)))
+        limit = min(200, max(1, int(request.args.get('limit', 50))))
+        search = (request.args.get('search') or '').strip()
+        f = request.args.get('filter', 'active')
+        dev = request.args.get('devices', 'all')
+        extra = request.args.get('extra', 'all')
+        now = datetime.utcnow()
+        now_iso = now.isoformat()
+        today = now.strftime('%Y-%m-%d')
+
+        q = sb.table('subscriptions').select('*', count='exact')
+
+        if f == 'active':
+            q = q.eq('status', 'active').gt('expires_at', now_iso)
+        elif f == 'today':
+            q = q.eq('status', 'active').gte('expires_at', today + 'T00:00:00').lt('expires_at', today + 'T23:59:59.999999')
+        elif f == 'expiring':
+            q = q.eq('status', 'active').gte('expires_at', now_iso).lte('expires_at', (now + timedelta(days=3)).isoformat())
+        elif f == 'expired':
+            q = q.or_(f'status.neq.active,expires_at.lte.{now_iso}')
+
+        if dev != 'all':
+            q = q.eq('devices', int(dev))
+
+        if extra == 'long_term':
+            q = q.gte('expires_at', (now + timedelta(days=90)).isoformat())
+        elif extra == 'no_device':
+            r = sb.table('user_devices').select('user_id').eq('is_active', True).execute()
+            ids = list({row['user_id'] for row in (r.data or [])})
+            if ids:
+                q = q.not_.in_('user_id', ids)
+        elif extra == 'multi':
+            # Считаем, у кого 2+ записей в subscriptions — SDK не делает GROUP BY,
+            # собираем счётчик в Python по всем id (таблица подписок, не вся БД).
+            all_r = sb.table('subscriptions').select('user_id').execute()
+            counts = {}
+            for row in (all_r.data or []):
+                counts[row['user_id']] = counts.get(row['user_id'], 0) + 1
+            ids = [uid for uid, c in counts.items() if c >= 2]
+            if not ids:
+                return jsonify({"success": True, "data": [], "total": 0})
+            q = q.in_('user_id', ids)
+
+        if search:
+            su = sb.table('users').select('user_id').or_(_search_or_clause(['username', 'first_name', 'last_name'], search)).execute()
+            ids = [row['user_id'] for row in (su.data or [])]
+            if search.strip().isdigit():
+                ids.append(int(search.strip()))
+            if not ids:
+                return jsonify({"success": True, "data": [], "total": 0})
+            q = q.in_('user_id', list(set(ids)))
+
+        q = q.order('expires_at', desc=False).range(page * limit, page * limit + limit - 1)
+        r = q.execute()
+        return jsonify({"success": True, "data": r.data or [], "total": r.count or 0})
+    except Exception as e:
+        return jsonify({"success": False, "error": _err(e)}), 500
+
+
+@app.route('/admin-api/payments_list', methods=['GET', 'OPTIONS'])
+@require_perm("view_finance")
+def payments_list():
+    """Серверная пагинация для страницы «Платежи». Все фильтры — прямые
+    колонки payments, join не нужен (в отличие от users_list/subs_list)."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    try:
+        page = max(0, int(request.args.get('page', 0)))
+        limit = min(200, max(1, int(request.args.get('limit', 50))))
+        search = (request.args.get('search') or '').strip()
+        f = request.args.get('filter', 'all')
+        rf = request.args.get('receipt_filter', 'all')
+
+        q = sb.table('payments').select('*', count='exact')
+        if f != 'all':
+            q = q.eq('status', f)
+        if rf == 'pending':
+            q = q.eq('status', 'succeeded').not_.in_('receipt_status', ['registered', 'not_required'])
+        elif rf == 'registered':
+            q = q.eq('receipt_status', 'registered')
+        if search:
+            safe = search.replace(",", " ").replace("%", "")
+            parts = [f'email.ilike.%{safe}%', f'provider_payment_id.ilike.%{safe}%']
+            if search.isdigit():
+                parts.append(f'user_id.eq.{search}')
+            q = q.or_(",".join(parts))
+
+        q = q.order('created_at', desc=True).range(page * limit, page * limit + limit - 1)
+        r = q.execute()
+        return jsonify({"success": True, "data": r.data or [], "total": r.count or 0})
+    except Exception as e:
+        return jsonify({"success": False, "error": _err(e)}), 500
+
+
 @app.route('/admin-api/export/csv', methods=['GET', 'OPTIONS'])
 @require_perm("view_users")
 def export_csv():

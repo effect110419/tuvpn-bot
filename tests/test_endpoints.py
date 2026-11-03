@@ -181,6 +181,103 @@ def test_cors_header_absent_for_unknown_origin(client, login_as, proxy):
 
 # ───────────────────────── my-permissions / sections (Этап 4) ─────────────────────────
 
+# ───────────────────── серверная пагинация users/subs/payments ─────────────────────
+# sb.table(name) в MagicMock обычно отдаёт один и тот же .table.return_value
+# независимо от name — для этих эндпоинтов, которые реально ходят в РАЗНЫЕ
+# таблицы за одно обращение (users_list при filter=active сначала читает
+# subscriptions, потом users), это не годится. Подменяем .table side_effect'ом,
+# который отдаёт отдельный MagicMock на каждое имя таблицы.
+def _multi_table_sb():
+    from collections import defaultdict
+    from unittest.mock import MagicMock
+    mocks = defaultdict(MagicMock)
+    sb = MagicMock()
+    sb.table = MagicMock(side_effect=lambda name: mocks[name])
+    return sb, mocks
+
+
+def test_users_list_basic_shape(client, login_as, proxy):
+    headers = _as_superadmin(proxy, login_as)
+    proxy.sb.table.return_value.select.return_value.order.return_value.range.return_value.execute.return_value = db_result(
+        [{"user_id": 1, "username": "a"}], count=1
+    )
+    r = client.get("/admin-api/users_list?page=0&limit=50", headers=headers)
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["success"] is True
+    assert body["total"] == 1
+    assert body["data"][0]["user_id"] == 1
+
+
+def test_users_list_active_filter_narrows_by_subscriptions(client, login_as, proxy):
+    """filter=active должен сначала прочитать subscriptions (кто реально активен),
+    и ТОЛЬКО этих user_id запросить из users — проверяем, что оба запроса реально
+    были к разным таблицам и что финальный .in_() получил правильные id."""
+    headers = _as_superadmin(proxy, login_as)
+    sb, mocks = _multi_table_sb()
+    proxy.sb = sb
+    mocks["subscriptions"].select.return_value.eq.return_value.gt.return_value.execute.return_value = db_result(
+        [{"user_id": 5}, {"user_id": 7}]
+    )
+    users_q = mocks["users"].select.return_value
+    users_q.in_.return_value.order.return_value.range.return_value.execute.return_value = db_result(
+        [{"user_id": 5}, {"user_id": 7}], count=2
+    )
+    r = client.get("/admin-api/users_list?filter=active", headers=headers)
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["total"] == 2
+    users_q.in_.assert_called_once()
+    called_ids = set(users_q.in_.call_args[0][1])
+    assert called_ids == {5, 7}
+
+
+def test_users_list_active_filter_empty_short_circuits(client, login_as, proxy):
+    """Если активных подписок нет вообще — не ходим в users за пустым .in_(),
+    сразу отдаём пустой список (иначе .in_('user_id', []) в PostgREST — не то,
+    что ожидает вызывающий, и лишний запрос)."""
+    headers = _as_superadmin(proxy, login_as)
+    sb, mocks = _multi_table_sb()
+    proxy.sb = sb
+    mocks["subscriptions"].select.return_value.eq.return_value.gt.return_value.execute.return_value = db_result([])
+    r = client.get("/admin-api/users_list?filter=active", headers=headers)
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["data"] == [] and body["total"] == 0
+    # select() строит объект запроса заранее (до ветки с фильтром) — это нормально,
+    # важно что сам запрос физически не ушёл (execute() не вызывался)
+    mocks["users"].select.return_value.execute.assert_not_called()
+
+
+def test_subs_list_basic_shape(client, login_as, proxy):
+    headers = _as_superadmin(proxy, login_as)
+    proxy.sb.table.return_value.select.return_value.eq.return_value.gt.return_value.order.return_value.range.return_value.execute.return_value = db_result(
+        [{"id": 1, "user_id": 5, "status": "active"}], count=1
+    )
+    r = client.get("/admin-api/subs_list?filter=active", headers=headers)
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["total"] == 1
+
+
+def test_payments_list_basic_shape(client, login_as, proxy):
+    headers = _as_superadmin(proxy, login_as)
+    proxy.sb.table.return_value.select.return_value.order.return_value.range.return_value.execute.return_value = db_result(
+        [{"id": 1, "amount": 599}], count=1
+    )
+    r = client.get("/admin-api/payments_list", headers=headers)
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["total"] == 1
+
+
+def test_payments_list_requires_view_finance(client, login_as, proxy):
+    headers = login_as(111)  # не суперадмин, без прав
+    r = client.get("/admin-api/payments_list", headers=headers)
+    assert r.status_code == 403
+    assert r.get_json()["required_permission"] == "view_finance"
+
+
 def test_my_permissions_sections_not_empty(client, login_as, proxy):
     """Регрессия: sections раньше был {} всегда — экран редактора ролей (buildPermissionsUI
     в app.js) не показывал ни одного чекбокса. PERMISSION_SECTIONS должен покрывать
