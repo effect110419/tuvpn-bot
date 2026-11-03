@@ -269,6 +269,95 @@ window.applyNavVisibility = applyNavVisibility;
 window.loadMyPermissions = loadMyPermissions;
 window.installPermClickGuard = installPermClickGuard;
 
+/* ===================== SIDEBAR GLOW (2-я итерация полировки, Задача 2) =====================
+   Единый слой мягкого света, следующего за курсором по всему сайдбару (CSS-переменные
+   --glow-x/--glow-y на .sidebar, сам градиент — styles.css). Инерция через lerp в rAF,
+   без чтения layout на каждый pointermove (rect кэшируется, обновляется по resize/scroll).
+   Один paint на весь сайдбар вместо расчёта расстояния до каждого пункта в JS — дешевле
+   и даёт тот же эффект "соседние пункты чуть светлее" через естественное затухание
+   radial-gradient. */
+function installSidebarGlow() {
+  const sidebar = document.querySelector('.sidebar');
+  if (!sidebar) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+  let rect = sidebar.getBoundingClientRect();
+  const refreshRect = () => { rect = sidebar.getBoundingClientRect(); };
+  window.addEventListener('resize', refreshRect);
+  window.addEventListener('scroll', refreshRect, { passive: true });
+
+  let targetX = rect.width / 2, targetY = 60;
+  let curX = targetX, curY = targetY;
+  let rafId = null;
+  let hovering = false;
+
+  function tick() {
+    curX += (targetX - curX) * 0.22;
+    curY += (targetY - curY) * 0.22;
+    sidebar.style.setProperty('--glow-x', curX.toFixed(1) + 'px');
+    sidebar.style.setProperty('--glow-y', curY.toFixed(1) + 'px');
+    const settled = Math.abs(targetX - curX) < 0.3 && Math.abs(targetY - curY) < 0.3;
+    if (hovering || !settled) rafId = requestAnimationFrame(tick);
+    else rafId = null;
+  }
+  function ensureLoop() { if (rafId === null) rafId = requestAnimationFrame(tick); }
+
+  sidebar.addEventListener('pointerenter', () => {
+    hovering = true;
+    refreshRect();
+    sidebar.classList.add('glow-active');
+    ensureLoop();
+  });
+  sidebar.addEventListener('pointermove', (e) => {
+    targetX = e.clientX - rect.left;
+    targetY = e.clientY - rect.top;
+    ensureLoop();
+  });
+  sidebar.addEventListener('pointerleave', () => {
+    hovering = false;
+    sidebar.classList.remove('glow-active');
+  });
+}
+window.installSidebarGlow = installSidebarGlow;
+
+/* Сдержанная версия того же приёма на KPI-карточках (Этап 2, п.4) — делегирование
+   через pointerover/pointermove на document, без слушателей на каждой карточке
+   (карточки пересоздаются при каждом рендере дашборда/аналитики). rect кэшируется
+   один раз на вход курсора, обновления позиции — без чтения layout. */
+function installSpotlightHover(selector) {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  let current = null;
+  let rect = null;
+  let raf = null;
+  let pendingX = 0, pendingY = 0;
+
+  document.addEventListener('pointerover', (e) => {
+    const el = e.target.closest(selector);
+    if (!el || el === current) return;
+    current = el;
+    rect = el.getBoundingClientRect();
+    el.classList.add('spotlight');
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (!current) return;
+    pendingX = e.clientX; pendingY = e.clientY;
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = null;
+      if (!current) return;
+      current.style.setProperty('--mx', (pendingX - rect.left).toFixed(1) + 'px');
+      current.style.setProperty('--my', (pendingY - rect.top).toFixed(1) + 'px');
+    });
+  });
+  document.addEventListener('pointerout', (e) => {
+    if (!current || e.target.closest(selector) !== current) return;
+    if (current.contains(e.relatedTarget)) return;
+    current.classList.remove('spotlight');
+    current = null;
+  });
+}
+window.installSpotlightHover = installSpotlightHover;
+
 /* === END RBAC v2 === */
 
 /* ===================== HELPERS ===================== */
@@ -291,11 +380,22 @@ function flagIcon(countryCode, label) {
    только переключение и сохранение выбора. */
 const THEME_KEY = 'tuvpn_theme';
 function currentTheme() { return document.documentElement.getAttribute('data-theme') || 'dark'; }
+let _themeSwitchTimer = null;
 function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme);
+  // Плавный переход цветов вместо мгновенной вспышки — временный класс добавляет
+  // transition на цветовые свойства только на время переключения (не висит
+  // постоянно на всех элементах, чтобы не мешать их собственным transition).
+  // На первой загрузке тема ставится отдельным инлайн-скриптом в <head> до
+  // первой отрисовки (без этого класса) — там transition не нужен и вреден (FOUC).
+  const root = document.documentElement;
+  root.classList.add('theme-switching');
+  clearTimeout(_themeSwitchTimer);
+  _themeSwitchTimer = setTimeout(() => root.classList.remove('theme-switching'), 260);
+
+  root.setAttribute('data-theme', theme);
   try { localStorage.setItem(THEME_KEY, theme); } catch (e) {}
   const metaColor = $('meta[name="theme-color"]');
-  if (metaColor) metaColor.content = theme === 'light' ? '#f3f4f8' : '#12141d';
+  if (metaColor) metaColor.content = theme === 'light' ? '#f6f2ee' : '#181310';
 }
 function toggleTheme() { applyTheme(currentTheme() === 'light' ? 'dark' : 'light'); }
 
@@ -1180,7 +1280,7 @@ async function fetchAlerts() {
 
 function closeAlertsDrop() {
   const d = $('#alertsDrop');
-  if (d) d.style.display = 'none';
+  if (d) d.classList.remove('open');
 }
 
 /* ===================== MODAL STACK =====================
@@ -1236,6 +1336,8 @@ function openModal(id) {
   const m = $('#' + id);
   if (!m) return;
   if (state.modalStack.some(e => e.id === id)) return; // уже открыта — не дублируем в стеке
+  if (m._closeTimer) { clearTimeout(m._closeTimer); m._closeTimer = null; } // прервали анимацию закрытия — переоткрываем сразу
+  m.classList.remove('closing');
   const entry = { id, el: m, prevFocus: document.activeElement };
   state.modalStack.push(entry);
   document.body.appendChild(m); // гарантируем верх DOM-порядка доп. к z-index
@@ -1247,21 +1349,31 @@ function openModal(id) {
   _lockScroll();
   setTimeout(() => {
     const inp = m.querySelector('input:not([type=hidden]):not([disabled]), select, textarea');
-    if (inp) inp.focus(); else { const b = m.querySelector('button'); if (b) b.focus(); }
+    if (inp) inp.focus({ preventScroll: true }); else { const b = m.querySelector('button'); if (b) b.focus({ preventScroll: true }); }
   }, 50);
 }
 
 function closeModal(id) {
   const m = $('#' + id);
   const idx = state.modalStack.findIndex(e => e.id === id);
-  if (idx === -1) { if (m) m.classList.remove('open', 'modal-dimmed'); return; }
+  if (idx === -1) { if (m) { m.classList.remove('open', 'modal-dimmed', 'closing'); m.style.zIndex = ''; } return; }
   const [entry] = state.modalStack.splice(idx, 1);
-  entry.el.classList.remove('open', 'modal-dimmed');
-  entry.el.removeAttribute('aria-hidden');
-  entry.el.style.zIndex = '';
+  const el = entry.el;
+  el.classList.remove('modal-dimmed');
+  el.removeAttribute('aria-hidden');
   _updateModalDimming();
   _unlockScroll();
-  if (entry.prevFocus && document.body.contains(entry.prevFocus)) entry.prevFocus.focus();
+  if (entry.prevFocus && document.body.contains(entry.prevFocus)) entry.prevFocus.focus({ preventScroll: true });
+
+  // плавное закрытие: проигрываем обратную анимацию и только потом убираем
+  // .open (display:none), иначе модалка пропадает мгновенно без анимации
+  if (el._closeTimer) clearTimeout(el._closeTimer);
+  el.classList.add('closing');
+  const innerModal = el.querySelector('.modal');
+  const finish = () => { el.classList.remove('open', 'closing'); el.style.zIndex = ''; clearTimeout(el._closeTimer); el._closeTimer = null; };
+  const onEnd = (e) => { if (e.target !== el && e.target !== innerModal) return; el.removeEventListener('animationend', onEnd); finish(); };
+  el.addEventListener('animationend', onEnd);
+  el._closeTimer = setTimeout(finish, 200); // страховка, если animationend не пришёл
 }
 
 function showConfirm({ title = 'Подтвердить', message = '', okText = 'Подтвердить', cancelText = 'Отмена', danger = false } = {}) {
@@ -1409,8 +1521,11 @@ function highlightCmdActive() {
 }
 
 function openCmd() {
-  if ($('#cmdPalette').classList.contains('open')) return;
-  $('#cmdPalette').classList.add('open');
+  const el = $('#cmdPalette');
+  if (el.classList.contains('open')) return;
+  if (el._closeTimer) { clearTimeout(el._closeTimer); el._closeTimer = null; }
+  el.classList.remove('closing');
+  el.classList.add('open');
   $('#cmdInput').value = '';
   state.cmdActiveIdx = 0;
   renderCmdList();
@@ -1418,9 +1533,18 @@ function openCmd() {
   setTimeout(() => $('#cmdInput').focus(), 50);
 }
 function closeCmd() {
-  if (!$('#cmdPalette').classList.contains('open')) return;
-  $('#cmdPalette').classList.remove('open');
+  const el = $('#cmdPalette');
+  if (!el.classList.contains('open')) return;
   _unlockScroll();
+  // то же плавное закрытие, что и у обычных модалок (см. closeModal) — палитра
+  // не входит в modalStack, поэтому логика продублирована локально
+  if (el._closeTimer) clearTimeout(el._closeTimer);
+  el.classList.add('closing');
+  const innerCmd = el.querySelector('.cmd');
+  const finish = () => { el.classList.remove('open', 'closing'); clearTimeout(el._closeTimer); el._closeTimer = null; };
+  const onEnd = (e) => { if (e.target !== el && e.target !== innerCmd) return; el.removeEventListener('animationend', onEnd); finish(); };
+  el.addEventListener('animationend', onEnd);
+  el._closeTimer = setTimeout(finish, 200);
 }
 // Клик по фону палитры закрывает её — как у обычных модалок
 (function bindCmdBackdrop() {
@@ -1573,6 +1697,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Sidebar nav
   $$('.nav-item').forEach(n => n.addEventListener('click', () => goPage(n.dataset.page)));
+  installSidebarGlow();
+  installSpotlightHover('.kpi');
 
   // Top actions
   $('#reloadBtn').addEventListener('click', () => { loadAll(); toast('Обновляем...', 'success', { duration: 1500 }); });
@@ -1589,12 +1715,12 @@ document.addEventListener('DOMContentLoaded', () => {
   if (bellBtn && alertsDrop) {
     bellBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const isOpen = alertsDrop.style.display !== 'none';
-      alertsDrop.style.display = isOpen ? 'none' : '';
-      if (!isOpen) fetchAlerts();
+      const willOpen = !alertsDrop.classList.contains('open');
+      alertsDrop.classList.toggle('open', willOpen);
+      if (willOpen) fetchAlerts();
     });
     document.addEventListener('click', (e) => {
-      if (!$('#bellWrap').contains(e.target)) alertsDrop.style.display = 'none';
+      if (!$('#bellWrap').contains(e.target)) alertsDrop.classList.remove('open');
     });
   }
 
