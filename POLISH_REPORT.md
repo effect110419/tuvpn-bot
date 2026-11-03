@@ -303,13 +303,36 @@ Playwright — ни одной консольной ошибки, визуаль
    4 задачи явно для читаемости истории).
 2. Тег `before-polish` — на `main` до слияния (точка отката).
 3. Слияние `polish/frontend-v2` → `main`, пуш `main` и тега в origin.
-4. Деплой на сервер: `scp` изменённых файлов (`index.html`, `app.js`,
-   `styles.css` — `fonts/` не менялся) в `/var/www/html/`, бэкап текущих
-   файлов перед заменой. Бэкенд (`proxy.py`/боты) не менялся — рестарт
-   `tuvpn-proxy`/`tuvpn-bot`/`tuvpn-support` не требуется.
-5. Результаты пост-деплойной проверки и команда отката — см. ниже
-   (заполняется после фактического деплоя, если он выполнялся в эту же
-   сессию) либо передаются отдельным сообщением.
+4. Деплой на сервер **выполнен**: бэкап прежних
+   `index.html`/`app.js`/`styles.css` в
+   `/root/deploy_backups/20261103_155526_polish/` на сервере `app`, затем
+   `scp` новых версий (экспорт из `git show main:<file>`, чтобы исключить
+   CRLF от Windows-чекаута) в `/var/www/html/`. Бэкенд (`proxy.py`/боты) эта
+   итерация не меняла — рестарт `tuvpn-proxy`/`tuvpn-bot`/`tuvpn-support` не
+   требовался и не выполнялся.
+5. **Пост-деплойная проверка (все запросы — чтение, без единого
+   write к prod):**
+   - `systemctl is-active tuvpn-proxy tuvpn-bot tuvpn-support` → все `active`.
+   - `journalctl -u tuvpn-proxy` — только ожидаемые коды (200 на валидные
+     `/sub/<uuid>`, 404 на неизвестные, 401 на `/admin-api/auth/me` без
+     cookie) — ни одного 500.
+   - `https://admin.tuvpn.ru/` (index.html), `/app.js`, `/styles.css`,
+     `/fonts/fonts.css` → все `200`.
+   - `https://admin.tuvpn.ru/admin-api/auth/me` без cookie → `401` (ожидаемо,
+     не 500).
+   - `https://sub.tuvpn.ru/sub/00000000-0000-0000-0000-000000000000` → `404`
+     (ожидаемо для несуществующего UUID, выдача живым UUID проверена через
+     логи proxy — `200`).
+   - Живая отдача `styles.css`/`app.js` содержит новые маркеры
+     (`181310`/`installSidebarGlow`/`glow-active`) — подтверждает, что отдаётся
+     именно новая версия, не закэшированная старая.
+
+   **Откат одной командой** (на сервере `app`):
+   ```bash
+   cp /root/deploy_backups/20261103_155526_polish/* /var/www/html/
+   ```
+   Либо через git — откат репозитория на тег `before-polish` и повторный
+   деплой трёх файлов тем же способом (п.4).
 
 ---
 
