@@ -203,6 +203,10 @@ body {
   transition: background-color var(--t-2), color var(--t-2);
 }
 button, input, select, textarea { font: inherit; color: inherit; }
+/* UA-стиль по умолчанию ставит этим тегам системный generic "monospace" —
+   без этого правила он проскакивает мимо токенов шрифта везде, где тег
+   встречается без собственного класса (напр. голый <code> в тексте страницы). */
+code, kbd, samp, pre { font-family: var(--font-mono); }
 button { cursor: pointer; background: none; border: none; }
 a { color: inherit; text-decoration: none; }
 ul, ol { list-style: none; }
@@ -2560,12 +2564,21 @@ body.scroll-locked { overflow: hidden; }
 .btn-copy:hover { background: var(--bg-3); color: var(--fg); }
 
 /* ==================== DASHBOARD PULSE ==================== */
+/* Доработка вёрстки: сетка 2fr/1fr/1fr на 5 карточек (1 широкая + 4 обычных)
+   без явного grid-row на широкой карточке оставляла Конверсию/Отток в строке
+   под широкой колонкой и дырку в третьей колонке строки 2 (под MRR), а сама
+   широкая карточка растягивала строку 1 по высоте списка серверов — отсюда
+   "высокая и полупустая" Активны за час. Явный span на 2 строки заполняет
+   сетку без дырок: широкая карточка слева занимает обе строки, 4 карточки
+   справа идут по 2 в каждой строке — Активны/MRR сверху, Конверсия/Отток снизу. */
 .pulse-grid {
   display: grid;
   grid-template-columns: 2fr 1fr 1fr;
+  grid-auto-rows: 1fr;
   gap: 12px;
+  margin-bottom: 16px;
 }
-@media (max-width: 900px) { .pulse-grid { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 900px) { .pulse-grid { grid-template-columns: 1fr 1fr; } .pulse-card-wide { grid-row: span 1; } }
 @media (max-width: 640px) { .pulse-grid { grid-template-columns: 1fr; } }
 .pulse-card {
   background: var(--bg-1);
@@ -2573,10 +2586,12 @@ body.scroll-locked { overflow: hidden; }
   border-radius: var(--r-lg);
   box-shadow: var(--sh-2);
   padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
   transition: border-color var(--t-2), transform var(--t-2), box-shadow var(--t-2);
 }
 .pulse-card:hover { border-color: var(--border-hi); transform: translateY(-2px); box-shadow: var(--sh-3); }
-.pulse-card-wide { grid-column: span 1; }
+.pulse-card-wide { grid-row: span 2; }
 .pulse-card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 11px; }
 .pulse-card-label { font-size: 11.5px; color: var(--fg-3); font-weight: 500; }
 .pulse-card-ico { color: var(--accent); }

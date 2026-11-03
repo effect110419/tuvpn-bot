@@ -96,7 +96,7 @@ function renderAudit() {
   const host = $('#page-audit');
   if (!host) return;
   host.innerHTML = `
-    <div class="page-header">
+    <div class="page-head">
       <div>
         <div class="page-title">Диагностика пользователя</div>
         <div class="page-sub">Полная проверка: БД · все серверы · устройства — точные данные в реальном времени</div>
@@ -426,7 +426,7 @@ async function renderWatchlist() {
   const host = $('#page-watchlist');
   if (!host) return;
   host.innerHTML = `
-    <div class="page-header">
+    <div class="page-head">
       <div>
         <div class="page-title">VIP-мониторинг</div>
         <div class="page-sub">Автоматическая проверка важных пользователей каждые 5 минут</div>
