@@ -7,25 +7,26 @@
 
 /* ===== TOKENS — тёмная тема (по умолчанию) ===== */
 :root, :root[data-theme="dark"] {
-  /* Surfaces — тёплый графит-навy */
-  --bg-0: #12141d;
-  --bg-1: #191c28;
-  --bg-2: #1f2332;
-  --bg-3: #262b3c;
-  --bg-4: #2f3548;
-  --bg-hover: #232838;
+  /* Surfaces — тёплый эспрессо/тауп (2-я итерация полировки, Задача 1:
+     заменили холодный сине-графитовый нейтраль на тёплый, см. POLISH_REPORT.md) */
+  --bg-0: #181310;
+  --bg-1: #231c17;
+  --bg-2: #2c231e;
+  --bg-3: #382c25;
+  --bg-4: #46372f;
+  --bg-hover: #322721;
 
   /* Borders */
-  --border: #282d40;
-  --border-hi: #3a4160;
+  --border: #3c312a;
+  --border-hi: #57473d;
   --border-focus: #6672c4;
 
   /* Text — контрастная иерархия */
-  --fg: #f1f2f9;
-  --fg-2: #b8bdd0;
-  --fg-3: #82889f;
-  --fg-4: #565d76;
-  --fg-5: #383e54;
+  --fg: #f3f1ee;
+  --fg-2: #d3c9c0;
+  --fg-3: #a99684;
+  --fg-4: #7b6956;
+  --fg-5: #574a3d;
 
   /* Accent — фирменный сине-фиолетовый градиент */
   --accent: #7c8cff;
@@ -66,28 +67,30 @@
   --sh-primary: 0 8px 20px -8px rgba(124,140,255,.55), inset 0 1px 0 rgba(255,255,255,.18);
   --sh-primary-hover: 0 12px 26px -10px rgba(124,140,255,.68), inset 0 1px 0 rgba(255,255,255,.25);
 
-  --backdrop: rgba(8,9,15,.72);
-  --backdrop-dim: rgba(5,6,10,.45);
+  --backdrop: rgba(13,10,8,.72);
+  --backdrop-dim: rgba(9,7,6,.45);
 }
 
 /* ===== TOKENS — светлая тема ===== */
 :root[data-theme="light"] {
-  --bg-0: #f3f4f8;
-  --bg-1: #ffffff;
-  --bg-2: #f7f8fb;
-  --bg-3: #eef0f6;
-  --bg-4: #e4e7f0;
-  --bg-hover: #eceefa;
+  /* Тёплый off-white + графит вместо стерильно-белого/холодно-серого
+     (2-я итерация полировки, Задача 1, см. POLISH_REPORT.md) */
+  --bg-0: #f6f2ee;
+  --bg-1: #fdfcfb;
+  --bg-2: #f9f7f4;
+  --bg-3: #f4efea;
+  --bg-4: #eee6df;
+  --bg-hover: #f6f1ed;
 
-  --border: #e1e4ee;
-  --border-hi: #ccd1e3;
+  --border: #e3d9d1;
+  --border-hi: #cdbbad;
   --border-focus: #5b67c7;
 
-  --fg: #1a1d29;
-  --fg-2: #4b5068;
-  --fg-3: #747b94;
-  --fg-4: #9ba1b8;
-  --fg-5: #c4c8d8;
+  --fg: #29221e;
+  --fg-2: #625147;
+  --fg-3: #967d6e;
+  --fg-4: #b6a59a;
+  --fg-5: #d4cac4;
 
   --accent: #5b67e8;
   --accent-2: #9b5fe0;
@@ -115,17 +118,17 @@
   --indigo: #4c50b8;
   --indigo-dim: #4c50b814;
 
-  --sh-1: 0 1px 2px rgba(20,22,40,.06);
-  --sh-2: 0 2px 6px rgba(20,22,40,.07), 0 1px 2px rgba(20,22,40,.06);
-  --sh-3: 0 12px 28px -10px rgba(20,22,40,.16), 0 4px 10px -4px rgba(20,22,40,.08);
+  --sh-1: 0 1px 2px rgba(35,25,18,.07);
+  --sh-2: 0 2px 6px rgba(35,25,18,.08), 0 1px 2px rgba(35,25,18,.06);
+  --sh-3: 0 12px 28px -10px rgba(35,25,18,.18), 0 4px 10px -4px rgba(35,25,18,.09);
   --sh-glow: 0 0 0 1px var(--border-hi), var(--sh-3);
-  --sh-inset: inset 0 1px 2px rgba(20,22,40,.07);
-  --sh-inset-sm: inset 0 1px 2px rgba(20,22,40,.05);
+  --sh-inset: inset 0 1px 2px rgba(35,25,18,.08);
+  --sh-inset-sm: inset 0 1px 2px rgba(35,25,18,.06);
   --sh-primary: 0 8px 18px -8px rgba(91,103,232,.35), inset 0 1px 0 rgba(255,255,255,.3);
   --sh-primary-hover: 0 12px 24px -10px rgba(91,103,232,.45), inset 0 1px 0 rgba(255,255,255,.4);
 
-  --backdrop: rgba(30,32,48,.3);
-  --backdrop-dim: rgba(20,22,36,.18);
+  --backdrop: rgba(41,34,28,.3);
+  --backdrop-dim: rgba(28,22,18,.18);
 }
 
 /* Токены, одинаковые в обеих темах */
@@ -158,11 +161,30 @@
   --fg-1: var(--fg);
   --text-muted: var(--fg-3);
 
-  /* Motion */
-  --t-1: 110ms cubic-bezier(.4,0,.2,1);
-  --t-2: 190ms cubic-bezier(.4,0,.2,1);
-  --t-3: 300ms cubic-bezier(.32,.72,0,1);
-  --t-spring: 420ms cubic-bezier(.34,1.56,.64,1);
+  /* Motion — ЧИСТЫЕ timing-function токены (без длительности внутри).
+     Используй их в animation:/transition:, где длительность уже указана явно
+     в самом правиле (animation: name .3s var(--ease-out)) — составные
+     --t-* ниже ломаются в такой позиции (см. комментарий у --t-1). */
+  --ease-standard: cubic-bezier(.4,0,.2,1);
+  --ease-decel: cubic-bezier(.32,.72,0,1);
+  --ease-spring: cubic-bezier(.34,1.56,.64,1);
+
+  /* Составные токены (длительность+функция одним значением) — ТОЛЬКО для
+     transition: property var(--t-X), где это единственная пара время+функция
+     в правиле (ровно один слот "время" в shorthand). Если в правиле уже
+     есть своя длительность до var(--t-X) (включая внутри animation:,
+     которая всегда содержит duration первым позиционным значением) —
+     второе "время" внутри токена CSS распарсит как animation-delay/
+     transition-delay, а не как часть timing-function (баг, который был
+     найден и исправлен во второй итерации полировки — ломал анимацию
+     модалок/тостов/переключения страниц на 300-420мс холостой паузы перед
+     стартом, см. POLISH_REPORT.md). В animation:-правилах используй пару
+     ".32s var(--ease-spring)" из чистых токенов выше, не --t-spring целиком.
+     Старые --t-1..--t-3 оставлены только для transition: с одним слотом. */
+  --t-1: 110ms var(--ease-standard);
+  --t-2: 190ms var(--ease-standard);
+  --t-3: 300ms var(--ease-decel);
+  --t-spring: 420ms var(--ease-spring);
 }
 
 /* ===== RESET ===== */
@@ -220,7 +242,27 @@ body::before {
   position: sticky;
   top: 0;
   height: 100vh;
+  isolation: isolate; /* держит свечение ниже контента, см. .sidebar::before */
 }
+/* Свечение за курсором (Этап 2, 2-я итерация полировки) — единый мягкий
+   radial-gradient на весь сайдбар вместо подсветки на каждом пункте:
+   дешевле (один paint вместо N), и пункты рядом с курсором естественно
+   светлее через затухание градиента, без расчётов расстояния в JS.
+   Позиция обновляется в app.js через rAF + lerp (инерция), см.
+   installSidebarGlow(). Разгон/торможение — только opacity/custom-props,
+   никаких layout-свойств. */
+.sidebar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(240px circle at var(--glow-x, 50%) var(--glow-y, 30%),
+    color-mix(in srgb, var(--accent) 14%, transparent), transparent 72%);
+  transition: opacity .4s var(--ease-standard);
+}
+.sidebar.glow-active::before { opacity: 1; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .content { flex: 1; padding: 26px 30px 68px; }
 
@@ -322,23 +364,13 @@ body::before {
   isolation: isolate; /* держит ::after (водяная заливка) под текстом/иконкой, см. ниже */
   overflow: hidden;
 }
-.nav-item:hover { background: var(--bg-2); color: var(--fg); transform: translateX(1px); }
-/* "Водяная" заливка слева направо при наведении — только transform/opacity, 60fps,
-   z-index:-1 внутри изолированного стекинг-контекста держит её под содержимым пункта */
-.nav-item::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: linear-gradient(90deg, var(--accent-dim), transparent 75%);
-  opacity: 0;
-  transform: scaleX(0.4);
-  transform-origin: left center;
-  transition: opacity var(--t-2) ease, transform var(--t-3) var(--t-spring);
-  pointer-events: none;
+/* Пункт под курсором: тёплая подсветка на фоне общего свечения сайдбара
+   (цвет подмешан из акцента — читается как часть того же источника света) */
+.nav-item:hover {
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-2));
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent);
 }
-.nav-item:hover::after { opacity: 1; transform: scaleX(1); }
 .nav-item.active::after { opacity: 0; }
 .nav-item.active {
   background: linear-gradient(155deg, var(--bg-3), var(--bg-2));
@@ -517,7 +549,7 @@ body::before {
   font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
-  transition: background var(--t-1), border-color var(--t-1), color var(--t-1), transform var(--t-1), box-shadow var(--t-1);
+  transition: background var(--t-1), border-color var(--t-1), color var(--t-1), transform var(--t-1), box-shadow var(--t-1), opacity var(--t-1);
   border: 1px solid transparent;
 }
 .btn:active { transform: translateY(1px); }
@@ -715,7 +747,7 @@ textarea.input { height: auto; min-height: 84px; padding: 10px 12px; resize: ver
   margin-bottom: 22px;
 }
 
-.page { display: none; animation: pageIn .32s var(--t-3); }
+.page { display: none; animation: pageIn .32s var(--ease-decel); }
 .page.active { display: block; }
 @keyframes pageIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
@@ -767,6 +799,22 @@ textarea.input { height: auto; min-height: 84px; padding: 10px 12px; resize: ver
   transition: border-color var(--t-2), box-shadow var(--t-2), transform var(--t-2);
 }
 .kpi:hover { border-color: var(--border-hi); transform: translateY(-2px); box-shadow: var(--sh-3); }
+/* Сдержанная версия курсорного свечения с сайдбара (Этап 2, п.4) — локальный
+   спотлайт внутри самой карточки, без инерции (небольшая площадь, трекинг 1:1
+   выглядит отзывчивее). Координаты и класс .spotlight — installSpotlightHover() в app.js. */
+.kpi::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(160px circle at var(--mx, 50%) var(--my, 0%),
+    color-mix(in srgb, var(--accent) 10%, transparent), transparent 70%);
+  transition: opacity .25s var(--ease-standard);
+}
+.kpi.spotlight::before { opacity: 1; }
+.kpi > * { position: relative; z-index: 1; }
 .kpi-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .kpi-label {
   font-size: 11.5px;
@@ -1018,17 +1066,29 @@ table.tbl { width: 100%; border-collapse: collapse; }
 }
 .modal-bg.open { display: flex; }
 @keyframes bgIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes bgOut { from { opacity: 1; } to { opacity: 0; } }
+@keyframes modalOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(8px) scale(.97); } }
+/* Закрытие: обратная анимация короче открытия (150мс против 320мс), элемент
+   остаётся display:flex пока не доиграет — иначе модалка пропадает мгновенно
+   (JS снимает .open только по animationend/таймауту, см. closeModal в app.js) */
+.modal-bg.closing { animation: bgOut .15s var(--ease-standard) forwards; pointer-events: none; }
+.modal-bg.closing .modal { animation: modalOut .15s var(--ease-standard) forwards; }
 
 /* Нижний слой стека модалок — не кликабелен, затемнён и чуть уменьшен,
    чтобы верхняя модалка читалась как активная (единый механизм, Этап 3) */
 .modal-bg.modal-dimmed { pointer-events: none; }
-.modal-bg.modal-dimmed::after {
+.modal-bg::after {
   content: '';
   position: absolute;
   inset: 0;
   background: var(--backdrop-dim);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .18s var(--ease-standard);
 }
-.modal-bg.modal-dimmed .modal { transform: scale(.98); transition: transform .15s ease; }
+.modal-bg.modal-dimmed::after { opacity: 1; }
+.modal-bg .modal { transition: transform .18s var(--ease-standard); }
+.modal-bg.modal-dimmed .modal { transform: scale(.98); }
 
 /* Блокировка скролла body, пока открыта хотя бы одна модалка/палитра —
    счётчик в JS (_lockScroll/_unlockScroll), а не булев класс */
@@ -1044,7 +1104,7 @@ body.scroll-locked { overflow: hidden; }
   display: flex;
   flex-direction: column;
   max-height: calc(100vh - 84px);
-  animation: modalIn .32s var(--t-spring);
+  animation: modalIn .32s var(--ease-spring);
 }
 .modal.lg { max-width: 680px; }
 .modal.xl { max-width: 820px; }
@@ -1173,6 +1233,8 @@ body.scroll-locked { overflow: hidden; }
   animation: bgIn .12s linear;
 }
 .cmd-bg.open { display: flex; }
+.cmd-bg.closing { animation: bgOut .15s var(--ease-standard) forwards; pointer-events: none; }
+.cmd-bg.closing .cmd { animation: modalOut .15s var(--ease-standard) forwards; }
 .cmd {
   width: 100%;
   max-width: 580px;
@@ -1184,7 +1246,7 @@ body.scroll-locked { overflow: hidden; }
   display: flex;
   flex-direction: column;
   max-height: 70vh;
-  animation: modalIn .26s var(--t-spring);
+  animation: modalIn .26s var(--ease-spring);
 }
 .cmd-input-wrap {
   display: flex;
@@ -1297,7 +1359,7 @@ body.scroll-locked { overflow: hidden; }
   box-shadow: var(--sh-2);
   min-width: 280px;
   max-width: 380px;
-  animation: toastIn .28s var(--t-spring);
+  animation: toastIn .28s var(--ease-spring);
 }
 @keyframes toastIn { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 .toast.success { border-color: color-mix(in srgb, var(--green) 33%, transparent); }
@@ -1407,7 +1469,7 @@ body.scroll-locked { overflow: hidden; }
   overflow: hidden;
   z-index: 50;
   text-align: left;
-  animation: loginSuggestIn var(--t-2) cubic-bezier(.32,.72,0,1);
+  animation: loginSuggestIn .19s var(--ease-standard);
 }
 @keyframes loginSuggestIn {
   from { opacity: 0; transform: translateY(-6px) scale(.98); }
@@ -1744,6 +1806,21 @@ body.scroll-locked { overflow: hidden; }
   box-shadow: var(--sh-3);
   z-index: 200;
   overflow: hidden;
+  /* Появление/скрытие — opacity+transform, видимость переключается CSS-задержкой
+     без ожидания animationend в JS (п.4 второй итерации полировки) */
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(-6px) scale(.97);
+  transform-origin: top right;
+  transition: opacity .18s var(--ease-standard), transform .18s var(--ease-standard), visibility 0s linear .18s;
+}
+.alerts-drop.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+  transition: opacity .18s var(--ease-standard), transform .18s var(--ease-standard), visibility 0s linear 0s;
 }
 .alerts-head {
   padding: 11px 16px 9px;
@@ -1869,7 +1946,7 @@ body.scroll-locked { overflow: hidden; }
   .sidebar {
     position: fixed; left: 0; top: 0; bottom: 0; z-index: 80;
     transform: translateX(-100%);
-    transition: transform .34s var(--t-3);
+    transition: transform .34s var(--ease-decel);
     box-shadow: var(--sh-3);
   }
   body.sidebar-open .sidebar { transform: translateX(0); }
@@ -2519,6 +2596,14 @@ body.scroll-locked { overflow: hidden; }
 /* ==================== FINANCE / PLANNED TABLE ==================== */
 tr.row-done { opacity: .5; text-decoration: line-through; }
 tr.row-done .btn { text-decoration: none; }
+
+/* Плавная смена темы — включается на ~260мс классом из applyTheme() (app.js),
+   не висит постоянно (не мешает transition конкретных компонентов) */
+.theme-switching, .theme-switching *, .theme-switching *::before, .theme-switching *::after {
+  transition: background-color .22s var(--ease-standard), border-color .22s var(--ease-standard),
+    color .22s var(--ease-standard), fill .22s var(--ease-standard), stroke .22s var(--ease-standard),
+    box-shadow .22s var(--ease-standard) !important;
+}
 
 /* ===== REDUCED MOTION ===== */
 @media (prefers-reduced-motion: reduce) {
