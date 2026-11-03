@@ -3,8 +3,9 @@ sys.path.insert(0, '/root')
 sys.path.insert(0, '/root/tuvpn')
 from server_installer import create_installation, start_installation_thread, REALITY_TARGET_CANDIDATES
 from flask import Flask, request, jsonify, Response
-import requests, json, uuid, base64
+import requests, json, uuid, base64, re
 import asyncio, time, os
+from functools import wraps
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
 from config import PANEL_URL, PANEL_USER, PANEL_PASS, INBOUND_ID, SERVER_IP, SUB_BASE_URL
@@ -37,16 +38,44 @@ def encrypt_panel_password(raw: str) -> str:
         return _fernet.encrypt(raw.encode()).decode()
     return raw
 
+
+def _mask_server_secrets(server: dict) -> dict:
+    """Убирает panel_password и api_token из ответа на фронт (ненужная утечка секретов
+    при компрометации клиента/XSS — панель логинится ими сама, на бэкенде). Поле
+    делаем пустой строкой, а не "***": форма редактирования сервера так же присылает
+    panel_password обратно при сохранении — если бы мы вернули маску, она бы случайно
+    сохранилась В БД КАК НОВЫЙ ПАРОЛЬ. Пустая строка + флаг *_set — сигнал фронту
+    "значение не изменилось, если оставить поле пустым" (см. server_edit ниже)."""
+    s = dict(server)
+    if s.get("panel_password"):
+        s["panel_password"] = ""
+        s["panel_password_set"] = True
+    if s.get("api_token"):
+        s["api_token"] = ""
+        s["api_token_set"] = True
+    return s
+
 app = Flask(__name__)
 # ─── CORS для админки ───
 from flask import make_response
+
+# Whitelist конкретных origin'ов панели вместо отражения любого Origin + credentials
+# (старый вариант пускал credentials-запросы с ЛЮБОГО сайта — сейчас митигировано
+# SameSite=Lax на cookie, но это "бомба замедленного действия" при любой будущей
+# правке cookie-флагов). Второй origin — для локальной разработки фронта.
+_ALLOWED_ADMIN_ORIGINS = {
+    "https://admin.tuvpn.ru",
+}
+_extra_origins = os.environ.get("ADMIN_PANEL_EXTRA_ORIGINS", "").strip()
+if _extra_origins:
+    _ALLOWED_ADMIN_ORIGINS |= {o.strip() for o in _extra_origins.split(",") if o.strip()}
+
 
 @app.after_request
 def add_cors_headers(response):
     if request.path.startswith('/admin-api/'):
         origin = request.headers.get('Origin', '')
-        # Allow конкретный origin (нужно для credentials/cookies)
-        if origin:
+        if origin in _ALLOWED_ADMIN_ORIGINS:
             response.headers['Access-Control-Allow-Origin'] = origin
             response.headers['Access-Control-Allow-Credentials'] = 'true'
             response.headers['Vary'] = 'Origin'
@@ -106,6 +135,101 @@ def rate_limit():
 PUBLIC_KEY = "9q2JxVMnpr1nvhK407R0ymy5k-W_tyE_iEvSLJTXWg8"
 SHORT_ID = "d1a247d5a8"
 sb = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+# ====================== RBAC ======================
+# Суперадмин задаётся в коде (не в БД) — исторически единственный владелец сервиса.
+SUPERADMIN_ID = 784871620
+
+# Канонический список прав. Это тот же набор, что раньше был зашит только в
+# my_permissions() как "права суперадмина" — теперь это ЕДИНЫЙ источник правды,
+# используемый и для отдачи прав на фронт, и для реальной проверки на бэкенде.
+ALL_PERMISSIONS = [
+    "view_users", "edit_users",
+    "view_finance", "edit_finance",
+    "view_tickets", "manage_tickets",
+    "view_servers", "manage_servers",
+    "send_broadcast", "view_analytics", "manage_roles",
+]
+
+# Группировка ALL_PERMISSIONS для UI редактора ролей (app.js: buildPermissionsUI).
+# Раньше фронт ждал это в "sections" из /admin-api/my-permissions, а бэкенд всегда
+# отдавал {} — экран назначения прав роли был пуст (ни одного чекбокса). Это тот
+# же единственный источник правды ALL_PERMISSIONS, просто с заголовками для UI.
+PERMISSION_SECTIONS = {
+    "users":     {"title": "Пользователи", "view_perm": "view_users",
+                  "actions": {"edit_users": "Редактировать пользователей"}},
+    "finance":   {"title": "Финансы", "view_perm": "view_finance",
+                  "actions": {"edit_finance": "Редактировать финансы"}},
+    "tickets":   {"title": "Тикеты", "view_perm": "view_tickets",
+                  "actions": {"manage_tickets": "Управлять тикетами"}},
+    "servers":   {"title": "Серверы", "view_perm": "view_servers",
+                  "actions": {"manage_servers": "Управлять серверами"}},
+    "analytics": {"title": "Аналитика", "view_perm": "view_analytics", "actions": {}},
+    "broadcast": {"title": "Рассылки", "actions": {"send_broadcast": "Отправить рассылку"}},
+    "roles":     {"title": "Роли и доступы", "actions": {"manage_roles": "Просматривать роли и админов"}},
+}
+
+
+def _compute_admin_permissions(tg_id) -> list:
+    """Права конкретного админа: суперадмин — всё; иначе роль ∪ added_permissions − removed_permissions.
+    Вынесено отдельной функцией, чтобы my_permissions() (отдаёт права фронту) и
+    has_permission() (проверяет права на бэкенде) не могли разойтись в логике."""
+    if int(tg_id) == SUPERADMIN_ID:
+        return list(ALL_PERMISSIONS)
+    try:
+        adm_r = sb.table("support_admins").select("*").eq("user_id", tg_id).eq("is_active", True).limit(1).execute()
+        adm = adm_r.data[0] if adm_r.data else {}
+        role_perms = []
+        if adm.get("role_id"):
+            role_r = sb.table("admin_roles").select("permissions").eq("id", adm["role_id"]).limit(1).execute()
+            if role_r.data:
+                role_perms = role_r.data[0].get("permissions") or []
+        added = adm.get("added_permissions") or []
+        removed = adm.get("removed_permissions") or []
+        return list((set(role_perms) | set(added)) - set(removed))
+    except Exception as e:
+        app.logger.error(f"_compute_admin_permissions({tg_id}): {e}")
+        return []
+
+
+def has_permission(tg_id, perm: str) -> bool:
+    if tg_id is None:
+        return False
+    if int(tg_id) == SUPERADMIN_ID:
+        return True
+    return perm in _compute_admin_permissions(tg_id)
+
+
+def require_perm(perm: str):
+    """Декоратор на /admin-api/*: 403, если у вошедшего админа нет права perm.
+    Суперадмин проходит всегда. request.admin_tg_id проставляется в _admin_auth_gate
+    (before_request, см. ниже) — он гарантированно выполняется раньше любого view."""
+    def _decorator(fn):
+        @wraps(fn)
+        def _wrapper(*args, **kwargs):
+            if request.method == 'OPTIONS':
+                return fn(*args, **kwargs)
+            tg_id = getattr(request, 'admin_tg_id', None)
+            if not has_permission(tg_id, perm):
+                return jsonify({"success": False, "error": "forbidden", "required_permission": perm}), 403
+            return fn(*args, **kwargs)
+        return _wrapper
+    return _decorator
+
+
+def require_superadmin(fn):
+    """Декоратор: доступ только SUPERADMIN_ID. Для самых опасных операций
+    (роли, админы, установка серверов, массовая очистка блокировок)."""
+    @wraps(fn)
+    def _wrapper(*args, **kwargs):
+        if request.method == 'OPTIONS':
+            return fn(*args, **kwargs)
+        tg_id = getattr(request, 'admin_tg_id', None)
+        if tg_id is None or int(tg_id) != SUPERADMIN_ID:
+            return jsonify({"success": False, "error": "superadmin only"}), 403
+        return fn(*args, **kwargs)
+    return _wrapper
+# ==================== END RBAC ====================
 
 _RU_ORDINALS = {
     1: "первый", 2: "второй", 3: "третий", 4: "четвёртый", 5: "пятый",
@@ -487,6 +611,39 @@ def apply_reality_sni(server):
         return True, f"SNI обновлён на {sni}", bool(r3j.get("success")), r3j.get("msg")
     except Exception as e:
         return True, f"SNI обновлён на {sni}, но рестарт не подтверждён", False, str(e)[:200]
+
+
+def restart_xray_on_server(server) -> tuple:
+    """Рестарт xray на сервере без изменения настроек (для кнопки «Рестарт» отдельно
+    от «Применить SNI»). Возвращает (ok, message)."""
+    try:
+        if server.get("api_token"):
+            session, url, _iid, obj = xui_v3_read_inbound(server)
+            if not session or obj is None:
+                return False, "не удалось подключиться к панели (v3)"
+        else:
+            session, srv = xui_session(server)
+            url = srv["panel_url"].rstrip("/")
+        r = session.post(f"{url}/panel/api/server/restartXrayService", timeout=20)
+        rj = r.json()
+        if rj.get("success"):
+            return True, rj.get("msg") or "xray перезапущен"
+        return False, rj.get("msg") or "панель вернула success=false"
+    except Exception as e:
+        return False, str(e)[:200]
+
+
+@app.route('/admin-api/servers/<int:server_id>/restart_xray', methods=['POST', 'OPTIONS'])
+@require_perm("manage_servers")
+def admin_restart_xray(server_id):
+    """Перезапустить xray на сервере (без изменения SNI/Reality-настроек)."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    server = get_server_by_id(server_id)
+    if not server:
+        return jsonify({"success": False, "error": "server not found"}), 404
+    ok, message = restart_xray_on_server(server)
+    return jsonify({"success": ok, "message": message})
 
 
 def _v3_patch_client(c, client_uuid, devices, expire_ms):
@@ -1328,6 +1485,7 @@ def _sync_all_job(job_id: str, servers: list):
 
 
 @app.route('/admin-api/servers/<int:server_id>/sync', methods=['POST', 'OPTIONS'])
+@require_perm("manage_servers")
 def admin_sync_server(server_id):
     """Запустить синхронизацию одного сервера асинхронно. Возвращает job_id для polling."""
     if request.method == 'OPTIONS':
@@ -1347,6 +1505,7 @@ def admin_sync_server(server_id):
 
 
 @app.route('/admin-api/servers/sync_all', methods=['POST', 'OPTIONS'])
+@require_perm("manage_servers")
 def admin_sync_all_servers():
     """Запустить синхронизацию всех серверов асинхронно. Возвращает job_id для polling."""
     if request.method == 'OPTIONS':
@@ -1362,6 +1521,7 @@ def admin_sync_all_servers():
 
 
 @app.route('/admin-api/sync_status/<job_id>', methods=['GET'])
+@require_perm("view_servers")
 def sync_status(job_id):
     """Статус асинхронной синхронизации."""
     with _sync_jobs_lock:
@@ -1473,6 +1633,7 @@ def cleanup_stale_clients(server: dict) -> dict:
 
 
 @app.route('/admin-api/servers/<int:server_id>/cleanup', methods=['POST', 'OPTIONS'])
+@require_perm("manage_servers")
 def admin_cleanup_server(server_id):
     """Удалить стейловых клиентов с сервера (не в активных подписках)."""
     if request.method == 'OPTIONS':
@@ -1498,6 +1659,7 @@ def admin_cleanup_server(server_id):
 
 
 @app.route('/admin-api/servers/cleanup_all', methods=['POST', 'OPTIONS'])
+@require_perm("manage_servers")
 def admin_cleanup_all_servers():
     """Удалить стейловых клиентов со всех серверов."""
     if request.method == 'OPTIONS':
@@ -1525,6 +1687,7 @@ def admin_cleanup_all_servers():
 
 
 @app.route('/admin-api/servers/<int:server_id>/apply_reality', methods=['POST', 'OPTIONS'])
+@require_perm("manage_servers")
 def admin_apply_reality(server_id):
     """Записать SNI/Reality-настройки из БД на сам VPN-сервер (serverNames + донор) + рестарт xray."""
     if request.method == 'OPTIONS':
@@ -1735,10 +1898,14 @@ def notify_user(user_id: int, text: str, reply_markup: dict = None) -> bool:
 @app.route('/admin-api/servers', methods=['GET', 'POST'])
 def servers_api():
     """Получить список серверов или добавить новый"""
+    tg_id = getattr(request, 'admin_tg_id', None)
+    needed = 'view_servers' if request.method == 'GET' else 'manage_servers'
+    if not has_permission(tg_id, needed):
+        return jsonify({"success": False, "error": "forbidden", "required_permission": needed}), 403
     try:
         if request.method == 'GET':
             r = sb.table('servers').select('*').order('sort_order').execute()
-            return jsonify({"success": True, "servers": r.data})
+            return jsonify({"success": True, "servers": [_mask_server_secrets(s) for s in (r.data or [])]})
         
         if request.method == 'POST':
             data = request.get_json()
@@ -1755,6 +1922,7 @@ def servers_api():
                 "panel_url": data['panel_url'],
                 "panel_login": data['panel_login'],
                 "panel_password": encrypt_panel_password(data['panel_password']),
+                "api_token": data.get('api_token', ''),
                 "inbound_id": data.get('inbound_id', 1),
                 "server_ip": data['server_ip'],
                 "server_port": data.get('server_port', 443),
@@ -1824,19 +1992,28 @@ def servers_api():
         return jsonify({"success": False, "error": _err(e)}), 500
 
 @app.route('/admin-api/servers/<server_id>', methods=['PUT', 'DELETE'])
+@require_perm("manage_servers")
 def server_edit(server_id):
     """Обновить или удалить сервер"""
     try:
         if request.method == 'PUT':
             data = request.get_json()
             update_data = {}
-            allowed_fields = ['code', 'country_name', 'country_flag', 'country_code', 
+            allowed_fields = ['code', 'country_name', 'country_flag', 'country_code',
                             'panel_url', 'panel_login', 'panel_password', 'inbound_id',
-                            'server_ip', 'server_port', 'public_key', 'short_id', 
-                            'sni', 'flow', 'fingerprint', 'is_active', 'sort_order']
+                            'server_ip', 'server_port', 'public_key', 'short_id',
+                            'sni', 'flow', 'fingerprint', 'is_active', 'sort_order', 'api_token']
             for field in allowed_fields:
-                if field in data:
-                    update_data[field] = data[field]
+                if field not in data:
+                    continue
+                # panel_password/api_token приходят с фронта пустой строкой, когда админ
+                # не трогал поле (GET /admin-api/servers отдаёт их замаскированными —
+                # см. _mask_server_secrets). Пустое значение значит "не менять", а не "очистить".
+                if field in ('panel_password', 'api_token') and not data[field]:
+                    continue
+                update_data[field] = data[field]
+            if 'panel_password' in update_data:
+                update_data['panel_password'] = encrypt_panel_password(update_data['panel_password'])
             update_data['updated_at'] = datetime.utcnow().isoformat()
 
             # === AUTO-SYNC ON ENABLE ===
@@ -1895,6 +2072,7 @@ def server_edit(server_id):
 # =================================================================
 
 @app.route('/admin-api/servers/<server_id>/test', methods=['POST'])
+@require_perm("view_servers")
 def server_test(server_id):
     """Проверить соединение с панелью 3X-UI. Запишет результат в БД."""
     import time as _t
@@ -1932,6 +2110,7 @@ def server_test(server_id):
 
 
 @app.route('/admin-api/servers/encrypt_passwords', methods=['POST'])
+@require_superadmin
 def encrypt_server_passwords():
     """Зашифровать незашифрованные пароли серверов в БД. Только суперадмин. (П.6)"""
     try:
@@ -1951,6 +2130,7 @@ def encrypt_server_passwords():
 
 
 @app.route('/admin-api/servers/<server_id>/clients', methods=['GET'])
+@require_perm("view_servers")
 def server_clients(server_id):
     """Получить список клиентов с конкретного сервера (из 3X-UI API)."""
     try:
@@ -1983,6 +2163,7 @@ def server_clients(server_id):
 
 
 @app.route('/admin-api/servers/<server_id>/stats', methods=['GET'])
+@require_perm("view_servers")
 def server_stats(server_id):
     """Сколько активных подписок ссылается на этот сервер (по факту все, т.к. multi-server)."""
     try:
@@ -2031,11 +2212,9 @@ def healthcheck_loop():
 @app.route('/admin-api/grant', methods=['POST', 'OPTIONS'])
 def grant():
     if request.method == 'OPTIONS':
-        resp = app.make_default_options_response()
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type'
-        resp.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
-        return resp
+        return make_response('', 204)
+    if not has_permission(getattr(request, 'admin_tg_id', None), 'edit_users'):
+        return jsonify({"success": False, "error": "forbidden", "required_permission": "edit_users"}), 403
     try:
         data = request.get_json() or {}
         uid = int(data['user_id'])
@@ -2047,19 +2226,15 @@ def grant():
         result = issue_subscription(uid, devices, days)
         if result.get("success"):
             result["devices"] = devices
-            resp = jsonify(result)
-        else:
-            resp = jsonify({"success": False, "error": result.get("error", "unknown")})
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        return resp
+            return jsonify(result)
+        return jsonify({"success": False, "error": result.get("error", "unknown")})
     except Exception as e:
-        resp = jsonify({"success": False, "error": _err(e)})
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        return resp
+        return jsonify({"success": False, "error": _err(e)})
 
 
 
 @app.route('/admin-api/revoke/<int:sub_id>', methods=['POST', 'OPTIONS'])
+@require_perm("edit_users")
 def revoke_subscription(sub_id):
     """Отозвать подписку: деактивировать клиента на всех 3X-UI серверах + обновить БД."""
     if request.method == 'OPTIONS':
@@ -2085,6 +2260,7 @@ def revoke_subscription(sub_id):
 
 
 @app.route('/admin-api/notify_user', methods=['POST', 'OPTIONS'])
+@require_perm("edit_users")
 def admin_notify_user_endpoint():
     """Отправить сообщение пользователю от имени бота."""
     if request.method == 'OPTIONS':
@@ -2097,59 +2273,6 @@ def admin_notify_user_endpoint():
             return jsonify({"success": False, "error": "user_id and text required"}), 400
         ok = notify_user(uid, text)
         return jsonify({"success": ok})
-    except Exception as e:
-        return jsonify({"success": False, "error": _err(e)}), 500
-
-
-@app.route('/admin-api/broadcast', methods=['POST', 'OPTIONS'])
-def admin_broadcast():
-    """Рассылка сообщений пользователям по аудитории."""
-    if request.method == 'OPTIONS':
-        return make_response('', 204)
-    try:
-        data = request.get_json() or {}
-        audience = data.get("audience", "all")
-        text = (data.get("text") or "").strip()
-        if not text:
-            return jsonify({"success": False, "error": "text required"}), 400
-
-        users_r = sb.table("users").select("user_id").execute()
-        all_ids = [u["user_id"] for u in (users_r.data or [])]
-
-        if audience == "active":
-            subs_r = sb.table("subscriptions").select("user_id").eq("status", "active").execute()
-            active_set = {s["user_id"] for s in (subs_r.data or [])}
-            target_ids = [u for u in all_ids if u in active_set]
-        elif audience == "inactive":
-            subs_r = sb.table("subscriptions").select("user_id").eq("status", "active").execute()
-            active_set = {s["user_id"] for s in (subs_r.data or [])}
-            target_ids = [u for u in all_ids if u not in active_set]
-        elif audience == "custom":
-            target_ids = [int(x) for x in (data.get("user_ids") or []) if x]
-        else:
-            target_ids = all_ids
-
-        sent = 0
-        failed = 0
-        for uid in target_ids:
-            if notify_user(uid, text):
-                sent += 1
-            else:
-                failed += 1
-
-        try:
-            sb.table("broadcasts").insert({
-                "message_text": text,
-                "audience": audience,
-                "sent_count": sent,
-                "failed_count": failed,
-                "admin_id": getattr(request, 'admin_tg_id', None),
-                "created_at": datetime.utcnow().isoformat(),
-            }).execute()
-        except Exception as e:
-            app.logger.error(f"broadcast history insert failed: {e}")
-
-        return jsonify({"success": True, "sent": sent, "failed": failed, "total": len(target_ids)})
     except Exception as e:
         return jsonify({"success": False, "error": _err(e)}), 500
 
@@ -2315,6 +2438,7 @@ def _build_audit_report(uid):
 
 
 @app.route('/admin-api/user_audit/<int:uid>', methods=['GET', 'OPTIONS'])
+@require_perm("view_users")
 def user_audit(uid):
     """Полная диагностика пользователя."""
     if request.method == 'OPTIONS':
@@ -2328,34 +2452,8 @@ def user_audit(uid):
         return jsonify({"success": False, "error": _err(e)}), 500
 
 
-@app.route('/admin-api/fix_user/<int:uid>', methods=['POST', 'OPTIONS'])
-def fix_user(uid):
-    """Восстановить клиента на всех серверах (принудительная синхронизация)."""
-    if request.method == 'OPTIONS':
-        return make_response('', 204)
-    try:
-        sub_r = sb.table("subscriptions").select("*").eq("user_id", uid).eq("status", "active").limit(1).execute()
-        if not sub_r.data:
-            return jsonify({"success": False, "error": "no active subscription"}), 404
-        sub = sub_r.data[0]
-        client_uuid = sub.get("sub_url", "").split("/sub/")[-1] if "/sub/" in sub.get("sub_url", "") else None
-        if not client_uuid:
-            return jsonify({"success": False, "error": "no client_uuid"}), 400
-        devices = int(sub.get("devices") or 1)
-        from datetime import datetime, timedelta
-        exp_raw = sub.get("expires_at")
-        exp_dt = datetime.fromisoformat(exp_raw.replace("Z", "+00:00")).replace(tzinfo=None) if exp_raw else (datetime.utcnow() + timedelta(days=30))
-        expire_ms = int(exp_dt.timestamp() * 1000)
-        results = []
-        for server in get_active_servers():
-            ok, reason = xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms)
-            results.append({"code": server.get("code"), "ok": ok, "error": reason})
-        return jsonify({"success": True, "results": results})
-    except Exception as e:
-        return jsonify({"success": False, "error": _err(e)}), 500
-
-
 @app.route('/admin-api/user_fix/<int:uid>/<int:srv_id>', methods=['POST', 'OPTIONS'])
+@require_perm("edit_users")
 def fix_user_on_server(uid, srv_id):
     """Восстановить клиента на конкретном сервере."""
     if request.method == 'OPTIONS':
@@ -2391,7 +2489,12 @@ def delete_user_device(uid, dev_id):
     """Удалить (деактивировать) устройство пользователя."""
     if request.method == 'OPTIONS':
         return make_response('', 204)
+    if not has_permission(getattr(request, 'admin_tg_id', None), 'edit_users'):
+        return jsonify({"success": False, "error": "forbidden", "required_permission": "edit_users"}), 403
     try:
+        existing = sb.table("user_devices").select("id").eq("id", dev_id).eq("user_id", uid).limit(1).execute()
+        if not existing.data:
+            return jsonify({"success": False, "error": "device not found"}), 404
         sb.table("user_devices").update({"is_active": False}).eq("id", dev_id).eq("user_id", uid).execute()
         return jsonify({"success": True})
     except Exception as e:
@@ -2400,41 +2503,22 @@ def delete_user_device(uid, dev_id):
 
 # ==================== MY-PERMISSIONS ====================
 
-SUPERADMIN_ID = 784871620
-
 @app.route('/admin-api/my-permissions', methods=['GET', 'OPTIONS'])
 def my_permissions():
-    """Права текущего вошедшего администратора."""
+    """Права текущего вошедшего администратора. Использует тот же _compute_admin_permissions,
+    которым бэкенд реально проверяет права в require_perm() — фронт не может увидеть
+    список прав, отличный от того, что на самом деле enforced."""
     if request.method == 'OPTIONS':
         return make_response('', 204)
     tg_id = request.admin_tg_id
     is_superadmin = (int(tg_id) == SUPERADMIN_ID)
-    if is_superadmin:
-        permissions = [
-            "view_users", "edit_users", "view_finance", "edit_finance",
-            "view_tickets", "manage_tickets", "view_servers", "manage_servers",
-            "send_broadcast", "view_analytics", "manage_roles",
-        ]
-    else:
-        try:
-            adm_r = sb.table("support_admins").select("*").eq("user_id", tg_id).eq("is_active", True).limit(1).execute()
-            adm = adm_r.data[0] if adm_r.data else {}
-            role_perms = []
-            if adm.get("role_id"):
-                role_r = sb.table("admin_roles").select("permissions").eq("id", adm["role_id"]).limit(1).execute()
-                if role_r.data:
-                    role_perms = role_r.data[0].get("permissions") or []
-            added = adm.get("added_permissions") or []
-            removed = adm.get("removed_permissions") or []
-            permissions = list((set(role_perms) | set(added)) - set(removed))
-        except Exception:
-            permissions = ["view_tickets", "manage_tickets"]
+    permissions = _compute_admin_permissions(tg_id)
     return jsonify({
         "user_id": tg_id,
         "is_superadmin": is_superadmin,
         "permissions": permissions,
-        "sections": {},
-        "all_permissions": [],
+        "sections": PERMISSION_SECTIONS,
+        "all_permissions": ALL_PERMISSIONS,
     })
 
 
@@ -2457,6 +2541,7 @@ def _notify_user_support(user_id: int, text: str) -> bool:
 
 
 @app.route('/admin-api/tickets/<int:ticket_id>', methods=['GET', 'OPTIONS'])
+@require_perm("view_tickets")
 def get_ticket_api(ticket_id):
     """Тикет + все сообщения."""
     if request.method == 'OPTIONS':
@@ -2480,6 +2565,7 @@ def get_ticket_api(ticket_id):
 
 
 @app.route('/admin-api/tickets/<int:ticket_id>/messages', methods=['GET', 'OPTIONS'])
+@require_perm("view_tickets")
 def ticket_messages(ticket_id):
     """Новые сообщения в тикете после указанного id."""
     if request.method == 'OPTIONS':
@@ -2496,6 +2582,7 @@ def ticket_messages(ticket_id):
 
 
 @app.route('/admin-api/tickets/<int:ticket_id>/take', methods=['POST', 'OPTIONS'])
+@require_perm("manage_tickets")
 def take_ticket(ticket_id):
     """Взять тикет в работу."""
     if request.method == 'OPTIONS':
@@ -2517,6 +2604,7 @@ def take_ticket(ticket_id):
 
 
 @app.route('/admin-api/tickets/<int:ticket_id>/close', methods=['POST', 'OPTIONS'])
+@require_perm("manage_tickets")
 def close_ticket(ticket_id):
     """Закрыть тикет."""
     if request.method == 'OPTIONS':
@@ -2537,6 +2625,7 @@ def close_ticket(ticket_id):
 
 
 @app.route('/admin-api/tickets/<int:ticket_id>/reopen', methods=['POST', 'OPTIONS'])
+@require_perm("manage_tickets")
 def reopen_ticket(ticket_id):
     """Переоткрыть тикет."""
     if request.method == 'OPTIONS':
@@ -2557,6 +2646,7 @@ def reopen_ticket(ticket_id):
 
 
 @app.route('/admin-api/tickets/<int:ticket_id>/reply', methods=['POST', 'OPTIONS'])
+@require_perm("manage_tickets")
 def reply_ticket(ticket_id):
     """Ответить на тикет от имени поддержки."""
     if request.method == 'OPTIONS':
@@ -2605,6 +2695,9 @@ def watchlist_api():
     """Список VIP-пользователей для мониторинга."""
     if request.method == 'OPTIONS':
         return make_response('', 204)
+    needed = 'view_users' if request.method == 'GET' else 'edit_users'
+    if not has_permission(getattr(request, 'admin_tg_id', None), needed):
+        return jsonify({"success": False, "error": "forbidden", "required_permission": needed}), 403
     try:
         if request.method == 'GET':
             r = sb.table("watchlist").select("*").order("created_at", desc=True).execute()
@@ -2630,11 +2723,15 @@ def watchlist_api():
 
 
 @app.route('/admin-api/watchlist/<int:uid>', methods=['DELETE', 'OPTIONS'])
+@require_perm("edit_users")
 def watchlist_remove(uid):
     """Удалить пользователя из watchlist."""
     if request.method == 'OPTIONS':
         return make_response('', 204)
     try:
+        existing = sb.table("watchlist").select("id").eq("user_id", uid).limit(1).execute()
+        if not existing.data:
+            return jsonify({"success": False, "error": "not in watchlist"}), 404
         sb.table("watchlist").delete().eq("user_id", uid).execute()
         return jsonify({"success": True})
     except Exception as e:
@@ -2642,6 +2739,7 @@ def watchlist_remove(uid):
 
 
 @app.route('/admin-api/watchlist_batch_audit', methods=['GET', 'OPTIONS'])
+@require_perm("view_users")
 def watchlist_batch_audit():
     """Запустить диагностику для всех пользователей из watchlist."""
     if request.method == 'OPTIONS':
@@ -2813,12 +2911,11 @@ def _blocked_hard_gates(uid, adm_set, wl_set):
 
 
 @app.route('/admin-api/blocked/check', methods=['POST', 'OPTIONS'])
+@require_superadmin
 def blocked_check():
     """Запустить тихую проверку доступности пользователей (кто заблокировал бота)."""
     if request.method == 'OPTIONS':
         return make_response('', 204)
-    if int(getattr(request, 'admin_tg_id', 0)) != SUPERADMIN_ID:
-        return jsonify({"success": False, "error": "superadmin only"}), 403
     try:
         data = request.get_json() or {}
         audience = data.get("audience", "all")
@@ -2865,12 +2962,11 @@ def blocked_check():
 
 
 @app.route('/admin-api/blocked/results', methods=['GET', 'OPTIONS'])
+@require_superadmin
 def blocked_results():
     """Результаты последней проверки, обогащённые данными для решения об очистке."""
     if request.method == 'OPTIONS':
         return make_response('', 204)
-    if int(getattr(request, 'admin_tg_id', 0)) != SUPERADMIN_ID:
-        return jsonify({"success": False, "error": "superadmin only"}), 403
     try:
         with _blocked_lock:
             res = {int(k): dict(v) for k, v in _blocked_results.items()}
@@ -3031,13 +3127,12 @@ def _purge_user_everywhere(uid, delete_payments, servers):
 
 
 @app.route('/admin-api/blocked/cleanup', methods=['POST', 'OPTIONS'])
+@require_superadmin
 def blocked_cleanup():
     """Полная очистка выбранных пользователей. Каждый проходит повторную live-проверку
     блокировки и все гейты безопасности непосредственно перед удалением."""
     if request.method == 'OPTIONS':
         return make_response('', 204)
-    if int(getattr(request, 'admin_tg_id', 0)) != SUPERADMIN_ID:
-        return jsonify({"success": False, "error": "superadmin only"}), 403
     try:
         data = request.get_json() or {}
         ids = [int(x) for x in (data.get("user_ids") or []) if x]
@@ -3104,6 +3199,7 @@ def blocked_cleanup():
 # ==================== FINANCE ====================
 
 @app.route('/admin-api/finance/summary', methods=['GET', 'OPTIONS'])
+@require_perm("view_finance")
 def finance_summary():
     """Суммарные показатели: доходы, расходы, вложения."""
     if request.method == 'OPTIONS':
@@ -3129,6 +3225,9 @@ def finance_expenses():
     """Список расходов / добавить расход."""
     if request.method == 'OPTIONS':
         return make_response('', 204)
+    needed = 'view_finance' if request.method == 'GET' else 'edit_finance'
+    if not has_permission(getattr(request, 'admin_tg_id', None), needed):
+        return jsonify({"success": False, "error": "forbidden", "required_permission": needed}), 403
     try:
         if request.method == 'GET':
             r = sb.table("finance_expenses").select("*").order("expense_date", desc=True).execute()
@@ -3150,10 +3249,14 @@ def finance_expenses():
 
 
 @app.route('/admin-api/finance/expenses/<int:exp_id>', methods=['PUT', 'DELETE', 'OPTIONS'])
+@require_perm("edit_finance")
 def finance_expense_item(exp_id):
     if request.method == 'OPTIONS':
         return make_response('', 204)
     try:
+        existing = sb.table("finance_expenses").select("id").eq("id", exp_id).limit(1).execute()
+        if not existing.data:
+            return jsonify({"success": False, "error": "expense not found"}), 404
         if request.method == 'DELETE':
             sb.table("finance_expenses").delete().eq("id", exp_id).execute()
             return jsonify({"success": True})
@@ -3170,6 +3273,9 @@ def finance_investments():
     """Список вложений / добавить вложение."""
     if request.method == 'OPTIONS':
         return make_response('', 204)
+    needed = 'view_finance' if request.method == 'GET' else 'edit_finance'
+    if not has_permission(getattr(request, 'admin_tg_id', None), needed):
+        return jsonify({"success": False, "error": "forbidden", "required_permission": needed}), 403
     try:
         if request.method == 'GET':
             r = sb.table("finance_investments").select("*").order("invested_at", desc=True).execute()
@@ -3189,10 +3295,14 @@ def finance_investments():
 
 
 @app.route('/admin-api/finance/investments/<int:inv_id>', methods=['DELETE', 'OPTIONS'])
+@require_perm("edit_finance")
 def finance_investment_item(inv_id):
     if request.method == 'OPTIONS':
         return make_response('', 204)
     try:
+        existing = sb.table("finance_investments").select("id").eq("id", inv_id).limit(1).execute()
+        if not existing.data:
+            return jsonify({"success": False, "error": "investment not found"}), 404
         sb.table("finance_investments").delete().eq("id", inv_id).execute()
         return jsonify({"success": True})
     except Exception as e:
@@ -3204,6 +3314,9 @@ def finance_planned():
     """Список плановых расходов / добавить."""
     if request.method == 'OPTIONS':
         return make_response('', 204)
+    needed = 'view_finance' if request.method == 'GET' else 'edit_finance'
+    if not has_permission(getattr(request, 'admin_tg_id', None), needed):
+        return jsonify({"success": False, "error": "forbidden", "required_permission": needed}), 403
     try:
         if request.method == 'GET':
             r = sb.table("finance_planned").select("*").order("planned_date").execute()
@@ -3224,10 +3337,14 @@ def finance_planned():
 
 
 @app.route('/admin-api/finance/planned/<int:plan_id>', methods=['PUT', 'DELETE', 'OPTIONS'])
+@require_perm("edit_finance")
 def finance_planned_item(plan_id):
     if request.method == 'OPTIONS':
         return make_response('', 204)
     try:
+        existing = sb.table("finance_planned").select("id").eq("id", plan_id).limit(1).execute()
+        if not existing.data:
+            return jsonify({"success": False, "error": "planned expense not found"}), 404
         if request.method == 'DELETE':
             sb.table("finance_planned").delete().eq("id", plan_id).execute()
             return jsonify({"success": True})
@@ -3239,19 +3356,56 @@ def finance_planned_item(plan_id):
         return jsonify({"success": False, "error": _err(e)}), 500
 
 
-@app.route('/admin-api/finance/sources', methods=['GET', 'OPTIONS'])
+@app.route('/admin-api/finance/sources', methods=['GET', 'POST', 'OPTIONS'])
 def finance_sources():
-    """Список источников финансирования."""
+    """Список источников финансирования / добавить источник."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    needed = 'view_finance' if request.method == 'GET' else 'edit_finance'
+    if not has_permission(getattr(request, 'admin_tg_id', None), needed):
+        return jsonify({"success": False, "error": "forbidden", "required_permission": needed}), 403
+    try:
+        if request.method == 'GET':
+            r = sb.table("finance_sources").select("*").order("id").execute()
+            return jsonify(r.data or [])
+        data = request.get_json() or {}
+        name = (data.get("name") or "").strip()
+        code = (data.get("code") or "").strip()
+        if not name or not code:
+            return jsonify({"success": False, "error": "name and code required"}), 400
+        r = sb.table("finance_sources").insert({
+            "name": name,
+            "code": code,
+            "kind": data.get("kind") or "person",
+            "tg_id": data.get("tg_id"),
+            "is_active": bool(data.get("is_active", True)),
+            "created_at": datetime.utcnow().isoformat(),
+        }).execute()
+        return jsonify({"success": True, "id": (r.data or [{}])[0].get("id")})
+    except Exception as e:
+        return jsonify({"success": False, "error": _err(e)}), 500
+
+
+@app.route('/admin-api/finance/sources/<int:src_id>', methods=['PUT', 'OPTIONS'])
+@require_perm("edit_finance")
+def finance_source_item(src_id):
+    """Обновить источник финансирования (например, переключить is_active)."""
     if request.method == 'OPTIONS':
         return make_response('', 204)
     try:
-        r = sb.table("finance_sources").select("*").order("id").execute()
-        return jsonify(r.data or [])
+        existing = sb.table("finance_sources").select("id").eq("id", src_id).limit(1).execute()
+        if not existing.data:
+            return jsonify({"success": False, "error": "source not found"}), 404
+        data = request.get_json() or {}
+        upd = {k: data[k] for k in ("name", "code", "kind", "tg_id", "is_active") if k in data}
+        sb.table("finance_sources").update(upd).eq("id", src_id).execute()
+        return jsonify({"success": True})
     except Exception as e:
-        return jsonify({"error": _err(e)}), 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/finance/breakdown', methods=['GET', 'OPTIONS'])
+@require_perm("view_finance")
 def finance_breakdown():
     """Финансовая раскладка по источникам."""
     if request.method == 'OPTIONS':
@@ -3290,6 +3444,7 @@ def finance_breakdown():
 # ==================== ROLES & ADMIN USERS ====================
 
 @app.route('/admin-api/roles', methods=['GET', 'POST', 'OPTIONS'])
+@require_superadmin
 def admin_roles_list():
     if request.method == 'OPTIONS':
         return make_response('', 204)
@@ -3310,10 +3465,14 @@ def admin_roles_list():
 
 
 @app.route('/admin-api/roles/<int:role_id>', methods=['PUT', 'DELETE', 'OPTIONS'])
+@require_superadmin
 def admin_role_item(role_id):
     if request.method == 'OPTIONS':
         return make_response('', 204)
     try:
+        existing = sb.table("admin_roles").select("id").eq("id", role_id).limit(1).execute()
+        if not existing.data:
+            return jsonify({"success": False, "error": "role not found"}), 404
         if request.method == 'DELETE':
             sb.table("admin_roles").delete().eq("id", role_id).execute()
             return jsonify({"success": True})
@@ -3326,6 +3485,7 @@ def admin_role_item(role_id):
 
 
 @app.route('/admin-api/admin-users', methods=['GET', 'POST', 'OPTIONS'])
+@require_superadmin
 def admin_users_list():
     if request.method == 'OPTIONS':
         return make_response('', 204)
@@ -3358,10 +3518,14 @@ def admin_users_list():
 
 
 @app.route('/admin-api/admin-users/<int:uid>', methods=['DELETE', 'OPTIONS'])
+@require_superadmin
 def admin_user_item(uid):
     if request.method == 'OPTIONS':
         return make_response('', 204)
     try:
+        existing = sb.table("support_admins").select("user_id").eq("user_id", uid).limit(1).execute()
+        if not existing.data:
+            return jsonify({"success": False, "error": "admin not found"}), 404
         sb.table("support_admins").update({"is_active": False}).eq("user_id", uid).execute()
         return jsonify({"success": True})
     except Exception as e:
@@ -3369,6 +3533,7 @@ def admin_user_item(uid):
 
 
 @app.route('/admin-api/payments/<int:pay_id>/register_receipt', methods=['POST', 'OPTIONS'])
+@require_perm("edit_finance")
 def register_receipt(pay_id):
     """Пометить чек оформленным + опционально уведомить пользователя."""
     if request.method == 'OPTIONS':
@@ -3407,7 +3572,199 @@ def register_receipt(pay_id):
         return jsonify({"success": False, "error": _err(e)}), 500
 
 
+def _search_or_clause(fields, search: str) -> str:
+    """Собирает OR-условие ilike по текстовым полям + eq по числовому id,
+    если search состоит только из цифр. '%'/',' вырезаются — ломают синтаксис
+    PostgREST or=(...)."""
+    safe = search.replace(",", " ").replace("%", "").replace("(", "").replace(")", "").strip()
+    parts = [f"{f}.ilike.%{safe}%" for f in fields]
+    if search.strip().isdigit():
+        parts.insert(0, f"user_id.eq.{search.strip()}")
+    return ",".join(parts)
+
+
+@app.route('/admin-api/users_list', methods=['GET', 'OPTIONS'])
+@require_perm("view_users")
+def users_list():
+    """Серверная пагинация/фильтрация/поиск для страницы «Пользователи» —
+    раньше весь список грузился целиком и листался на фронте. limit/offset
+    + фильтры считаются на бэке; кросс-табличные фильтры (активная подписка,
+    платили ли, есть ли устройство, привёл ли рефералов) по очереди достают
+    id-множество из нужной таблицы и сужают запрос .in_()/.not_.in_().
+    При текущем масштабе проекта (не миллионы юзеров) это достаточно быстро;
+    если вырастет — см. AUDIT.md, напрашивается Postgres VIEW/RPC."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    try:
+        page = max(0, int(request.args.get('page', 0)))
+        limit = min(200, max(1, int(request.args.get('limit', 50))))
+        search = (request.args.get('search') or '').strip()
+        filt = request.args.get('filter', 'all')
+        campaign = request.args.get('campaign', 'all')
+        now_iso = datetime.utcnow().isoformat()
+
+        q = sb.table('users').select('*', count='exact')
+
+        if campaign == 'direct':
+            q = q.is_('campaign_code', 'null')
+        elif campaign != 'all':
+            q = q.eq('campaign_code', campaign)
+
+        if filt == 'new_7d':
+            q = q.gte('created_at', (datetime.utcnow() - timedelta(days=7)).isoformat())
+        elif filt == 'referred':
+            q = q.not_.is_('referrer_id', 'null')
+        elif filt == 'bonus':
+            q = q.gt('bonus_days', 0)
+        elif filt == 'active':
+            r = sb.table('subscriptions').select('user_id').eq('status', 'active').gt('expires_at', now_iso).execute()
+            ids = list({row['user_id'] for row in (r.data or [])})
+            if not ids:
+                return jsonify({"success": True, "data": [], "total": 0})
+            q = q.in_('user_id', ids)
+        elif filt == 'none':
+            r = sb.table('subscriptions').select('user_id').eq('status', 'active').gt('expires_at', now_iso).execute()
+            ids = list({row['user_id'] for row in (r.data or [])})
+            if ids:
+                q = q.not_.in_('user_id', ids)
+        elif filt == 'paid':
+            r = sb.table('payments').select('user_id').eq('status', 'succeeded').execute()
+            ids = list({row['user_id'] for row in (r.data or [])})
+            if not ids:
+                return jsonify({"success": True, "data": [], "total": 0})
+            q = q.in_('user_id', ids)
+        elif filt == 'trial_only':
+            r = sb.table('payments').select('user_id').eq('status', 'succeeded').execute()
+            ids = list({row['user_id'] for row in (r.data or [])})
+            if ids:
+                q = q.not_.in_('user_id', ids)
+        elif filt == 'no_device':
+            r = sb.table('user_devices').select('user_id').eq('is_active', True).execute()
+            ids = list({row['user_id'] for row in (r.data or [])})
+            if ids:
+                q = q.not_.in_('user_id', ids)
+        elif filt == 'is_referrer':
+            r = sb.table('referrals').select('referrer_id').execute()
+            ids = list({row['referrer_id'] for row in (r.data or [])})
+            if not ids:
+                return jsonify({"success": True, "data": [], "total": 0})
+            q = q.in_('user_id', ids)
+
+        if search:
+            q = q.or_(_search_or_clause(['username', 'first_name', 'last_name'], search))
+
+        q = q.order('created_at', desc=True).range(page * limit, page * limit + limit - 1)
+        r = q.execute()
+        return jsonify({"success": True, "data": r.data or [], "total": r.count or 0})
+    except Exception as e:
+        return jsonify({"success": False, "error": _err(e)}), 500
+
+
+@app.route('/admin-api/subs_list', methods=['GET', 'OPTIONS'])
+@require_perm("view_users")
+def subs_list():
+    """Серверная пагинация для страницы «Подписки» — тот же принцип, что и
+    users_list. Поиск по имени идёт через users (у subscriptions нет текстовых
+    полей для имени), остальное — прямые колонки subscriptions."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    try:
+        page = max(0, int(request.args.get('page', 0)))
+        limit = min(200, max(1, int(request.args.get('limit', 50))))
+        search = (request.args.get('search') or '').strip()
+        f = request.args.get('filter', 'active')
+        dev = request.args.get('devices', 'all')
+        extra = request.args.get('extra', 'all')
+        now = datetime.utcnow()
+        now_iso = now.isoformat()
+        today = now.strftime('%Y-%m-%d')
+
+        q = sb.table('subscriptions').select('*', count='exact')
+
+        if f == 'active':
+            q = q.eq('status', 'active').gt('expires_at', now_iso)
+        elif f == 'today':
+            q = q.eq('status', 'active').gte('expires_at', today + 'T00:00:00').lt('expires_at', today + 'T23:59:59.999999')
+        elif f == 'expiring':
+            q = q.eq('status', 'active').gte('expires_at', now_iso).lte('expires_at', (now + timedelta(days=3)).isoformat())
+        elif f == 'expired':
+            q = q.or_(f'status.neq.active,expires_at.lte.{now_iso}')
+
+        if dev != 'all':
+            q = q.eq('devices', int(dev))
+
+        if extra == 'long_term':
+            q = q.gte('expires_at', (now + timedelta(days=90)).isoformat())
+        elif extra == 'no_device':
+            r = sb.table('user_devices').select('user_id').eq('is_active', True).execute()
+            ids = list({row['user_id'] for row in (r.data or [])})
+            if ids:
+                q = q.not_.in_('user_id', ids)
+        elif extra == 'multi':
+            # Считаем, у кого 2+ записей в subscriptions — SDK не делает GROUP BY,
+            # собираем счётчик в Python по всем id (таблица подписок, не вся БД).
+            all_r = sb.table('subscriptions').select('user_id').execute()
+            counts = {}
+            for row in (all_r.data or []):
+                counts[row['user_id']] = counts.get(row['user_id'], 0) + 1
+            ids = [uid for uid, c in counts.items() if c >= 2]
+            if not ids:
+                return jsonify({"success": True, "data": [], "total": 0})
+            q = q.in_('user_id', ids)
+
+        if search:
+            su = sb.table('users').select('user_id').or_(_search_or_clause(['username', 'first_name', 'last_name'], search)).execute()
+            ids = [row['user_id'] for row in (su.data or [])]
+            if search.strip().isdigit():
+                ids.append(int(search.strip()))
+            if not ids:
+                return jsonify({"success": True, "data": [], "total": 0})
+            q = q.in_('user_id', list(set(ids)))
+
+        q = q.order('expires_at', desc=False).range(page * limit, page * limit + limit - 1)
+        r = q.execute()
+        return jsonify({"success": True, "data": r.data or [], "total": r.count or 0})
+    except Exception as e:
+        return jsonify({"success": False, "error": _err(e)}), 500
+
+
+@app.route('/admin-api/payments_list', methods=['GET', 'OPTIONS'])
+@require_perm("view_finance")
+def payments_list():
+    """Серверная пагинация для страницы «Платежи». Все фильтры — прямые
+    колонки payments, join не нужен (в отличие от users_list/subs_list)."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    try:
+        page = max(0, int(request.args.get('page', 0)))
+        limit = min(200, max(1, int(request.args.get('limit', 50))))
+        search = (request.args.get('search') or '').strip()
+        f = request.args.get('filter', 'all')
+        rf = request.args.get('receipt_filter', 'all')
+
+        q = sb.table('payments').select('*', count='exact')
+        if f != 'all':
+            q = q.eq('status', f)
+        if rf == 'pending':
+            q = q.eq('status', 'succeeded').not_.in_('receipt_status', ['registered', 'not_required'])
+        elif rf == 'registered':
+            q = q.eq('receipt_status', 'registered')
+        if search:
+            safe = search.replace(",", " ").replace("%", "")
+            parts = [f'email.ilike.%{safe}%', f'provider_payment_id.ilike.%{safe}%']
+            if search.isdigit():
+                parts.append(f'user_id.eq.{search}')
+            q = q.or_(",".join(parts))
+
+        q = q.order('created_at', desc=True).range(page * limit, page * limit + limit - 1)
+        r = q.execute()
+        return jsonify({"success": True, "data": r.data or [], "total": r.count or 0})
+    except Exception as e:
+        return jsonify({"success": False, "error": _err(e)}), 500
+
+
 @app.route('/admin-api/export/csv', methods=['GET', 'OPTIONS'])
+@require_perm("view_users")
 def export_csv():
     """Экспорт данных в CSV: ?type=payments|users|subscriptions"""
     if request.method == 'OPTIONS':
@@ -3726,7 +4083,11 @@ def yookassa_webhook():
 # AUTO-INSTALL SERVER ENDPOINTS
 # ──────────────────────────────────────────────────────────────────────
 
+_CODE_SLUG_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$')
+
+
 @app.route('/admin-api/install_server', methods=['POST', 'OPTIONS'])
+@require_superadmin
 def install_server_start():
     """Стартует автоматическую установку нового сервера.
     Body JSON:
@@ -3735,17 +4096,17 @@ def install_server_start():
     Returns: {success, install_uuid}
     """
     if request.method == 'OPTIONS':
-        resp = app.make_default_options_response()
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type'
-        resp.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
-        return resp
+        return make_response('', 204)
     try:
         data = request.json or {}
         required = ["server_ip", "ssh_password", "country_name", "country_flag", "country_code", "code_slug"]
         missing = [f for f in required if not data.get(f)]
         if missing:
             return jsonify({"success": False, "error": f"missing fields: {missing}"}), 400
+        # code_slug идёт в shell-команду (hostnamectl) на только что установленном сервере —
+        # допускаем только безопасный алфавит, никаких спецсимволов shell.
+        if not _CODE_SLUG_RE.match(data["code_slug"]):
+            return jsonify({"success": False, "error": "code_slug: только a-z, 0-9, дефис, 2-32 символа"}), 400
 
         # Создаём запись в БД
         install_uuid = create_installation(
@@ -3767,27 +4128,20 @@ def install_server_start():
             logger=app.logger,
         )
 
-        resp = jsonify({"success": True, "install_uuid": install_uuid})
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        return resp
+        return jsonify({"success": True, "install_uuid": install_uuid})
     except Exception as e:
         app.logger.error(f"install_server_start error: {e}")
-        resp = jsonify({"success": False, "error": _err(e)})
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        return resp, 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/install_server/<install_uuid>/status', methods=['GET', 'OPTIONS'])
+@require_superadmin
 def install_server_status(install_uuid):
     """Возвращает текущее состояние установки.
     Для polling фронтом каждые 1-2 сек.
     """
     if request.method == 'OPTIONS':
-        resp = app.make_default_options_response()
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type'
-        resp.headers['Access-Control-Allow-Methods'] = 'GET, OPTIONS'
-        return resp
+        return make_response('', 204)
     try:
         r = sb.table("server_installations").select("*").eq("install_uuid", install_uuid).limit(1).execute()
         if not r.data:
@@ -3801,33 +4155,30 @@ def install_server_status(install_uuid):
         # private_key не выводим вообще
         row.pop("private_key", None)
 
-        resp = jsonify({"success": True, "data": row})
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        return resp
+        return jsonify({"success": True, "data": row})
     except Exception as e:
         app.logger.error(f"install_server_status error: {e}")
-        resp = jsonify({"success": False, "error": _err(e)})
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        return resp, 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/install_server/<install_uuid>/select_target', methods=['POST', 'OPTIONS'])
+@require_superadmin
 def install_server_select_target(install_uuid):
     """Админ выбрал Reality target. Сохраняем выбор и перезапускаем поток установки.
     Body JSON: { target: "chat.deepseek.com", ssh_password: "..." }
     """
     if request.method == 'OPTIONS':
-        resp = app.make_default_options_response()
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type'
-        resp.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
-        return resp
+        return make_response('', 204)
     try:
         data = request.json or {}
         target = data.get("target")
         ssh_password = data.get("ssh_password")
         if not target:
             return jsonify({"success": False, "error": "target is required"}), 400
+        # target идёт в shell-команду на сервере (_apply_reality_target) — разрешаем
+        # только проверенные кандидаты из REALITY_TARGET_CANDIDATES, никогда произвольную строку.
+        if target not in REALITY_TARGET_CANDIDATES:
+            return jsonify({"success": False, "error": "target не из списка проверенных кандидатов"}), 400
         if not ssh_password:
             return jsonify({"success": False, "error": "ssh_password is required for continuation"}), 400
 
@@ -3852,49 +4203,36 @@ def install_server_select_target(install_uuid):
             logger=app.logger,
         )
 
-        resp = jsonify({"success": True, "message": "Установка продолжена"})
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        return resp
+        return jsonify({"success": True, "message": "Установка продолжена"})
     except Exception as e:
         app.logger.error(f"install_server_select_target error: {e}")
-        resp = jsonify({"success": False, "error": _err(e)})
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        return resp, 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/installations', methods=['GET', 'OPTIONS'])
+@require_superadmin
 def installations_list():
     """Список последних установок (для отображения истории/активных)."""
     if request.method == 'OPTIONS':
-        resp = app.make_default_options_response()
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        resp.headers['Access-Control-Allow-Headers'] = 'Content-Type'
-        return resp
+        return make_response('', 204)
     try:
         r = sb.table("server_installations").select(
             "id, install_uuid, server_ip, country_name, country_flag, code_slug, "
             "status, current_step, progress_percent, error_message, "
             "started_at, completed_at, final_server_id"
         ).order("started_at", desc=True).limit(20).execute()
-        resp = jsonify({"success": True, "data": r.data or []})
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        return resp
+        return jsonify({"success": True, "data": r.data or []})
     except Exception as e:
-        resp = jsonify({"success": False, "error": _err(e)})
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        return resp, 500
+        return jsonify({"success": False, "error": _err(e)}), 500
 
 
 @app.route('/admin-api/reality_target_candidates', methods=['GET', 'OPTIONS'])
+@require_superadmin
 def reality_target_candidates():
     """Возвращает справочный список Reality target кандидатов."""
     if request.method == 'OPTIONS':
-        resp = app.make_default_options_response()
-        resp.headers['Access-Control-Allow-Origin'] = '*'
-        return resp
-    resp = jsonify({"success": True, "data": REALITY_TARGET_CANDIDATES})
-    resp.headers['Access-Control-Allow-Origin'] = '*'
-    return resp
+        return make_response('', 204)
+    return jsonify({"success": True, "data": REALITY_TARGET_CANDIDATES})
 
 
 
@@ -4015,8 +4353,10 @@ def _admin_auth_gate():
             _invalidate_session_cache(token)
         resp = jsonify({"success": False, "error": "unauthorized", "code": "AUTH_REQUIRED"})
         resp.status_code = 401
-        resp.headers["Access-Control-Allow-Origin"] = request.headers.get("Origin", "*")
-        resp.headers["Access-Control-Allow-Credentials"] = "true"
+        origin = request.headers.get("Origin", "")
+        if origin in _ALLOWED_ADMIN_ORIGINS:
+            resp.headers["Access-Control-Allow-Origin"] = origin
+            resp.headers["Access-Control-Allow-Credentials"] = "true"
         return resp
     # last_used_at пишем не чаще раза в минуту — не на каждый запрос
     last_touch = _admin_session_touch.get(token, 0)
@@ -4298,7 +4638,9 @@ _DB_PROXY_TABLES = {
     "referrals": "rw",
     "support_tickets": "rw",
     "support_messages": "rw",
-    "support_admins": "rw",
+    # support_admins — только "r": запись назначает права, обходя RBAC.
+    # Писать можно только через профильный /admin-api/admin-users (require_superadmin).
+    "support_admins": "r",
     "servers": "rw",
     "campaigns": "rw",
     "campaign_clicks": "r",
@@ -4308,6 +4650,28 @@ _DB_PROXY_TABLES = {
     "admin_roles": "r",
     # Не добавлены намеренно: admin_sessions, admin_login_attempts
     # (они никогда не должны быть доступны через generic API)
+}
+
+# Право, требуемое для чтения ('r') / записи ('w') каждой таблицы через generic-proxy.
+# None на 'w' у таблицы, для которой whitelist и так не разрешает запись — просто
+# для единообразия; реальная блокировка записи там — через _DB_PROXY_TABLES выше.
+_DB_PROXY_PERMS = {
+    "users": {"r": "view_users", "w": "edit_users"},
+    "subscriptions": {"r": "view_users", "w": "edit_users"},
+    "payments": {"r": "view_finance", "w": "edit_finance"},
+    "promocodes": {"r": "view_users", "w": "edit_users"},
+    "promocode_uses": {"r": "view_users", "w": None},
+    "referrals": {"r": "view_users", "w": "edit_users"},
+    "support_tickets": {"r": "view_tickets", "w": "manage_tickets"},
+    "support_messages": {"r": "view_tickets", "w": "manage_tickets"},
+    "support_admins": {"r": "manage_roles", "w": None},
+    "servers": {"r": "view_servers", "w": "manage_servers"},
+    "campaigns": {"r": "view_analytics", "w": "send_broadcast"},
+    "campaign_clicks": {"r": "view_analytics", "w": None},
+    "user_devices": {"r": "view_users", "w": "edit_users"},
+    "server_installations": {"r": "view_servers", "w": None},
+    "broadcasts": {"r": "send_broadcast", "w": None},
+    "admin_roles": {"r": "manage_roles", "w": None},
 }
 
 _DB_PROXY_MAX_LIMIT = 5000  # защита от случайных тяжёлых запросов
@@ -4392,6 +4756,7 @@ def _get_recipient_ids(audience, campaign_filter=None, target_user_id=None, targ
 
 
 @app.route('/admin-api/broadcasts', methods=['GET', 'OPTIONS'])
+@require_perm("send_broadcast")
 def list_broadcasts():
     """История рассылок."""
     if request.method == 'OPTIONS':
@@ -4404,6 +4769,7 @@ def list_broadcasts():
 
 
 @app.route('/admin-api/broadcast/preview', methods=['POST', 'OPTIONS'])
+@require_perm("send_broadcast")
 def broadcast_preview():
     """Предпросмотр: сколько пользователей получат рассылку."""
     if request.method == 'OPTIONS':
@@ -4421,6 +4787,7 @@ def broadcast_preview():
 
 
 @app.route('/admin-api/broadcast/send', methods=['POST', 'OPTIONS'])
+@require_perm("send_broadcast")
 def broadcast_send():
     """Отправить рассылку с сохранением в историю."""
     if request.method == 'OPTIONS':
@@ -4492,6 +4859,9 @@ def monitor_settings():
     """Настройки демона мониторинга (интервал проверок)."""
     if request.method == 'OPTIONS':
         return make_response('', 204)
+    needed = 'view_servers' if request.method == 'GET' else 'manage_servers'
+    if not has_permission(getattr(request, 'admin_tg_id', None), needed):
+        return jsonify({"success": False, "error": "forbidden", "required_permission": needed}), 403
     try:
         if request.method == 'GET':
             r = sb.table("monitor_settings").select("*").eq("id", 1).limit(1).execute()
@@ -4511,6 +4881,7 @@ def monitor_settings():
 
 
 @app.route('/admin-api/monitor/latest', methods=['GET', 'OPTIONS'])
+@require_perm("view_servers")
 def monitor_latest():
     """Последнее состояние каждого сервера."""
     if request.method == 'OPTIONS':
@@ -4541,6 +4912,7 @@ def monitor_latest():
                 "code": code,
                 "name": srv.get("country_name", code),
                 "flag": srv.get("country_flag", ""),
+                "country_code": srv.get("country_code", ""),
                 "ip": srv.get("server_ip", ""),
                 "sni": srv.get("sni", ""),
                 "health": health,
@@ -4553,6 +4925,7 @@ def monitor_latest():
 
 
 @app.route('/admin-api/monitor/health', methods=['GET', 'OPTIONS'])
+@require_perm("view_servers")
 def monitor_health():
     """История проверок серверов за N часов."""
     if request.method == 'OPTIONS':
@@ -4568,6 +4941,7 @@ def monitor_health():
 
 
 @app.route('/admin-api/monitor/incidents', methods=['GET', 'OPTIONS'])
+@require_perm("view_servers")
 def monitor_incidents():
     """Журнал инцидентов: непрерывные периоды is_up=False по каждому серверу,
     склеенные из истории проверок. Не отдельная таблица — считается на лету
@@ -4579,7 +4953,7 @@ def monitor_incidents():
         from datetime import timedelta
         cutoff = (datetime.utcnow() - timedelta(days=days)).isoformat()
 
-        servers_r = sb.table("servers").select("code,country_name,country_flag").eq("is_active", True).execute()
+        servers_r = sb.table("servers").select("code,country_name,country_flag,country_code").eq("is_active", True).execute()
         servers = {s["code"]: s for s in (servers_r.data or [])}
 
         incidents = []
@@ -4620,6 +4994,7 @@ def monitor_incidents():
             s = servers.get(inc["server_code"], {})
             inc["server_name"] = s.get("country_name")
             inc["flag"] = s.get("country_flag")
+            inc["country_code"] = s.get("country_code")
             inc["ongoing"] = inc["ended_at"] is None
 
         incidents.sort(key=lambda i: i["started_at"], reverse=True)
@@ -4631,6 +5006,7 @@ def monitor_incidents():
 # ==================== ANALYTICS ====================
 
 @app.route('/admin-api/analytics/funnel', methods=['GET', 'OPTIONS'])
+@require_perm("view_analytics")
 def analytics_funnel():
     """Воронка конверсии: регистрации → триал → покупка → активная."""
     if request.method == 'OPTIONS':
@@ -4701,6 +5077,7 @@ def analytics_funnel():
 
 
 @app.route('/admin-api/analytics/cohorts', methods=['GET', 'OPTIONS'])
+@require_perm("view_analytics")
 def analytics_cohorts():
     """Когортный анализ: конверсия и LTV по месяцам регистрации."""
     if request.method == 'OPTIONS':
@@ -4773,6 +5150,7 @@ def analytics_cohorts():
 
 
 @app.route('/admin-api/analytics/calendar', methods=['GET', 'OPTIONS'])
+@require_perm("view_analytics")
 def analytics_calendar():
     """Календарь истечений подписок на ближайшие 30 дней."""
     if request.method == 'OPTIONS':
@@ -4824,6 +5202,7 @@ def analytics_calendar():
 # ==================== TODAY STATS ====================
 
 @app.route('/admin-api/analytics/today', methods=['GET', 'OPTIONS'])
+@require_perm("view_analytics")
 def analytics_today():
     """Статистика за сегодня: выручка, новые юзеры, платежи."""
     if request.method == 'OPTIONS':
@@ -4870,6 +5249,7 @@ def analytics_today():
 # ==================== ALERTS ====================
 
 @app.route('/admin-api/alerts', methods=['GET', 'OPTIONS'])
+@require_perm("view_analytics")
 def admin_alerts():
     """Алерты для колокольчика: тикеты, серверы offline, платежи без чека."""
     if request.method == 'OPTIONS':
@@ -4899,6 +5279,116 @@ def admin_alerts():
         return jsonify({"success": False, "error": _err(e)}), 500
 
 
+@app.route('/admin-api/dashboard/pulse', methods=['GET', 'OPTIONS'])
+@require_perm("view_analytics")
+def dashboard_pulse():
+    """Сводка для виджета «Пульс» на дашборде: статус серверов, живые пользователи,
+    MRR с динамикой, конверсия и отток за 7 дней. Раньше фронт звал этот путь,
+    но на бэкенде его не было — виджет молча не работал (см. AUDIT.md)."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    try:
+        now = datetime.utcnow()
+
+        # Серверы (последняя проверка здоровья по каждому активному)
+        servers_r = sb.table("servers").select("code,country_name,country_flag,country_code").eq("is_active", True).order("sort_order").execute()
+        servers_out = []
+        for srv in (servers_r.data or []):
+            code = srv["code"]
+            h_r = sb.table("server_health").select("is_up,latency_ms").eq("server_code", code).order("checked_at", desc=True).limit(1).execute()
+            h = h_r.data[0] if h_r.data else {}
+            servers_out.append({
+                "code": code, "name": srv.get("country_name", code), "flag": srv.get("country_flag", ""),
+                "country_code": srv.get("country_code", ""),
+                "is_up": h.get("is_up"), "latency_ms": h.get("latency_ms"),
+            })
+
+        # Живые за час — отдельные пользователи с активностью устройства за последний час
+        hour_ago = (now - timedelta(hours=1)).isoformat()
+        live_r = sb.table("user_devices").select("user_id").gte("last_seen", hour_ago).execute()
+        live_users = len({d["user_id"] for d in (live_r.data or [])})
+
+        # MRR (30д) + динамика к предыдущим 30 дням
+        d30 = (now - timedelta(days=30)).isoformat()
+        d60 = (now - timedelta(days=60)).isoformat()
+        cur_pays = sb.table("payments").select("amount").eq("status", "succeeded").gte("paid_at", d30).execute().data or []
+        prev_pays = sb.table("payments").select("amount").eq("status", "succeeded").gte("paid_at", d60).lt("paid_at", d30).execute().data or []
+        mrr = sum(float(p.get("amount") or 0) for p in cur_pays)
+        mrr_prev = sum(float(p.get("amount") or 0) for p in prev_pays)
+        mrr_delta_pct = round((mrr - mrr_prev) / mrr_prev * 100, 1) if mrr_prev else None
+
+        # Истекают за 48ч
+        cutoff_48h = (now + timedelta(hours=48)).isoformat()
+        expiring_r = sb.table("subscriptions").select("user_id", count="exact").eq("status", "active").gte("expires_at", now.isoformat()).lte("expires_at", cutoff_48h).execute()
+        expiring_soon = expiring_r.count or 0
+
+        # Конверсия 7д: из зарегистрированных за 7д — сколько оплатили
+        d7 = (now - timedelta(days=7)).isoformat()
+        new_users_r = sb.table("users").select("user_id", count="exact").gte("created_at", d7).execute()
+        new_users_7d = new_users_r.count or 0
+        new_users_ids_r = sb.table("users").select("user_id").gte("created_at", d7).execute()
+        new_uid_set = {u["user_id"] for u in (new_users_ids_r.data or [])}
+        paid_r = sb.table("payments").select("user_id").eq("status", "succeeded").gte("paid_at", d7).execute()
+        paid_users_7d = len({p["user_id"] for p in (paid_r.data or []) if p["user_id"] in new_uid_set})
+        conversion_pct = round(paid_users_7d / new_users_7d * 100, 1) if new_users_7d else 0
+
+        # Отток 7д: подписки, чей срок закончился на этой неделе — сколько из них не продлили
+        # (не продлили = status != 'active'; при продлении issue_subscription сдвигает expires_at
+        # в будущее, и запись сама уходит из этого окна — так что это именно «не вернулись»)
+        expired_r = sb.table("subscriptions").select("status").gte("expires_at", d7).lte("expires_at", now.isoformat()).execute()
+        expired_rows = expired_r.data or []
+        expired_count = len(expired_rows)
+        churned_count = sum(1 for s in expired_rows if s.get("status") != "active")
+        churn_pct = round(churned_count / expired_count * 100, 1) if expired_count else 0
+
+        return jsonify({"success": True, "pulse": {
+            "servers": servers_out,
+            "live_users": live_users,
+            "mrr": round(mrr, 2),
+            "mrr_delta_pct": mrr_delta_pct,
+            "expiring_soon": expiring_soon,
+            "new_users_7d": new_users_7d,
+            "paid_users_7d": paid_users_7d,
+            "conversion_pct": conversion_pct,
+            "expired_count": expired_count,
+            "churned_count": churned_count,
+            "churn_pct": churn_pct,
+        }})
+    except Exception as e:
+        return jsonify({"success": False, "error": _err(e)}), 500
+
+
+@app.route('/admin-api/logs', methods=['GET', 'OPTIONS'])
+@require_perm("view_analytics")
+def admin_logs():
+    """Журнал событий из system_logs (пишется через log_event() — сейчас в основном
+    напоминания о возврате, bot.py). Фильтрация по категории — на БД, по уровню и
+    текстовому поиску — в Python, т.к. не все строки гарантированно имеют поле level."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    try:
+        category = request.args.get("category", "all")
+        level = request.args.get("level", "all")
+        search = (request.args.get("search") or "").strip().lower()
+
+        q = sb.table("system_logs").select("*").order("created_at", desc=True).limit(500)
+        if category != "all":
+            q = q.eq("category", category)
+        rows = q.execute().data or []
+
+        if level != "all":
+            rows = [r for r in rows if (r.get("level") or "info") == level]
+        if search:
+            def _match(r):
+                hay = f"{r.get('event','')} {json.dumps(r.get('details') or {}, ensure_ascii=False)} {r.get('user_id','')}".lower()
+                return search in hay
+            rows = [r for r in rows if _match(r)]
+
+        return jsonify({"success": True, "logs": rows[:200]})
+    except Exception as e:
+        return jsonify({"success": False, "error": _err(e)}), 500
+
+
 def _db_proxy_log(table: str, op: str):
     """Минимальное логирование действий админа на таблицах."""
     admin = getattr(request, "admin_tg_id", None)
@@ -4917,6 +5407,11 @@ def db_proxy(table):
     ok, err = _db_proxy_check(table, mode)
     if not ok:
         return err
+
+    # Проверка прав: у каждой таблицы своё требуемое право на чтение/запись.
+    required_perm = _DB_PROXY_PERMS.get(table, {}).get(mode)
+    if required_perm and not has_permission(getattr(request, "admin_tg_id", None), required_perm):
+        return jsonify({"success": False, "error": "forbidden", "required_permission": required_perm}), 403
 
     try:
         # ── GET: SELECT с произвольным PostgREST-like query ──
@@ -4988,7 +5483,10 @@ def db_proxy(table):
                 q = q.limit(limit)
 
             r = q.execute()
-            return jsonify({"success": True, "data": r.data or []})
+            out = r.data or []
+            if table == "servers":
+                out = [_mask_server_secrets(s) for s in out]
+            return jsonify({"success": True, "data": out})
 
         # ── POST: INSERT ──
         if request.method == "POST":

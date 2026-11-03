@@ -1,0 +1,19 @@
+# Версии зафиксированы по `pip freeze` с прод-сервера (app, 2026-11-02).
+# Раньше requirements.txt не было вообще — зависимости ставились вручную, версии угадывались.
+Flask==3.1.3
+requests==2.25.1
+urllib3==1.26.5
+supabase==2.30.0
+postgrest==2.30.0
+realtime==2.30.0
+storage3==2.30.0
+aiogram==3.27.0
+aiohttp==3.13.5
+paramiko==5.0.0
+yookassa==3.10.1
+python-dotenv==1.2.2
+cryptography==3.4.8
+feedparser==6.0.12
+pillow==12.3.0
+openai==2.44.0
+anthropic==0.112.0
