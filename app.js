@@ -397,7 +397,61 @@ function applyTheme(theme) {
   const metaColor = $('meta[name="theme-color"]');
   if (metaColor) metaColor.content = theme === 'light' ? '#f6f2ee' : '#181310';
 }
-function toggleTheme() { applyTheme(currentTheme() === 'light' ? 'dark' : 'light'); }
+function toggleTheme() {
+  applyTheme(currentTheme() === 'light' ? 'dark' : 'light');
+  // Графики рисуются на canvas своими цветами/шрифтом (CSS-переменные туда не
+  // попадают), поэтому при смене темы их нужно перерисовать явно — иначе после
+  // переключения темы графики остаются раскрашены под старую.
+  redrawChartsForTheme();
+}
+
+// Разовое чтение CSS-переменной с document.documentElement (учитывает текущую
+// тему, т.к. токены переопределяются в :root[data-theme=...]).
+function cssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+// Резолвит произвольное CSS color-выражение (включая color-mix(), var()) в
+// итоговый rgb()/rgba(), т.к. Canvas 2D не умеет color-mix()/var() напрямую —
+// нужна строка с конкретным цветом.
+let _colorProbe = null;
+function resolveCssColor(expr) {
+  if (!_colorProbe) {
+    _colorProbe = document.createElement('div');
+    _colorProbe.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden;pointer-events:none';
+    document.body.appendChild(_colorProbe);
+  }
+  _colorProbe.style.color = expr;
+  return getComputedStyle(_colorProbe).color;
+}
+// Единые шрифт/цвета для всех графиков Chart.js — берутся из токенов дизайн-
+// системы и текущей темы, чтобы графики не выбивались засечным шрифтом или
+// цветами, зашитыми под одну тему.
+function chartTheme() {
+  return {
+    fontSans: cssVar('--font-sans') || "'Inter', system-ui, -apple-system, sans-serif",
+    fontMono: cssVar('--font-mono') || "'JetBrains Mono', ui-monospace, monospace",
+    tick: cssVar('--fg-3') || '#7290b8',
+    grid: resolveCssColor('color-mix(in srgb, var(--fg) 8%, transparent)'),
+    tooltipBg: cssVar('--bg-2') || '#0b1428',
+    tooltipBorder: resolveCssColor('color-mix(in srgb, var(--border-hi) 60%, transparent)'),
+    tooltipTitle: cssVar('--fg'),
+    tooltipBody: cssVar('--fg-2'),
+    legend: cssVar('--fg-2'),
+  };
+}
+// Глобальный дефолт Chart.js — страховка для любого текста графика, который не
+// получил явный font/color (иначе Chart.js подставляет свой дефолт Helvetica,
+// а при его недоступности браузер может отрисовать текст засечным шрифтом).
+if (window.Chart) {
+  Chart.defaults.font.family = cssVar('--font-sans') || "'Inter', system-ui, -apple-system, sans-serif";
+  Chart.defaults.color = cssVar('--fg-3');
+}
+
+// Перерисовать все активные графики текущей страницы новыми цветами темы.
+function redrawChartsForTheme() {
+  if (state.chartInstance && state.currentChart) renderMainChart(state.currentChart);
+  if (state.currentPage === 'monitor' && typeof loadMonitorCharts === 'function') loadMonitorCharts();
+}
 
 const num = n => (n == null ? '—' : Number(n).toLocaleString('ru-RU'));
 const money = n => (n == null ? '—' : Number(n).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₽');
@@ -1845,7 +1899,7 @@ function renderDashboard() {
         <div class="kpi-head"><span class="kpi-label">Активных подписок</span><span class="kpi-ico">${ICONS.calendar}</span></div>
         <div class="kpi-value num">${num(activeSubs)}</div>
         <div class="kpi-foot">
-          <span class="kpi-delta flat">${expiring.length} истекают за 3 дн</span>
+          <span class="kpi-delta flat">${expiring.length} ${ruExpire(expiring.length)} за 3 дня</span>
           <svg class="kpi-spark" id="sparkSubs"></svg>
         </div>
       </div>
@@ -1902,7 +1956,7 @@ function renderDashboard() {
                     <div class="lst-title">${esc(displayName(u))}</div>
                     <div class="lst-sub">${s.devices} уст · до ${fmtDate(s.expires_at)}</div>
                   </div>
-                  <div class="lst-end" style="color:var(--${cls === 'red' ? 'red' : 'yellow'})">${s.dl} дн</div>
+                  <div class="lst-end" style="color:var(--${cls === 'red' ? 'red' : 'yellow'})">${ruDays(s.dl)}</div>
                 </div>`;
               }).join('')}
           </div>
@@ -2074,6 +2128,7 @@ function renderMainChart(kind) {
   const grad = ctx.createLinearGradient(0, 0, 0, 260);
   grad.addColorStop(0, color + '40');
   grad.addColorStop(1, color + '00');
+  const t = chartTheme();
 
   state.chartInstance = new Chart(ctx, {
     type: 'line',
@@ -2087,16 +2142,16 @@ function renderMainChart(kind) {
       plugins: {
         legend: { display: false },
         tooltip: {
-          backgroundColor: '#0b1428', borderColor: 'rgba(120,160,220,0.18)', borderWidth: 1, padding: 8,
-          titleColor: '#ecf3ff', bodyColor: '#afc3e0',
-          titleFont: { family: 'Geist Mono', size: 11 },
-          bodyFont: { family: 'Geist', size: 12, weight: 600 },
+          backgroundColor: t.tooltipBg, borderColor: t.tooltipBorder, borderWidth: 1, padding: 8,
+          titleColor: t.tooltipTitle, bodyColor: t.tooltipBody,
+          titleFont: { family: t.fontMono, size: 11 },
+          bodyFont: { family: t.fontSans, size: 12, weight: 600 },
           callbacks: { label: ctx => kind === 'revenue' ? money(ctx.parsed.y) : num(ctx.parsed.y) },
         },
       },
       scales: {
-        x: { grid: { display: false }, ticks: { color: '#7290b8', font: { family: 'Geist Mono', size: 10 }, maxRotation: 0, autoSkipPadding: 30 }},
-        y: { grid: { color: 'rgba(120,160,220,0.08)', drawBorder: false }, ticks: { color: '#7290b8', font: { family: 'Geist Mono', size: 10 }, callback: v => kind === 'revenue' ? (v >= 1000 ? (v/1000)+'k' : v) : v }},
+        x: { grid: { display: false }, ticks: { color: t.tick, font: { family: t.fontMono, size: 10 }, maxRotation: 0, autoSkipPadding: 30 }},
+        y: { grid: { color: t.grid, drawBorder: false }, ticks: { color: t.tick, font: { family: t.fontMono, size: 10 }, callback: v => kind === 'revenue' ? (v >= 1000 ? (v/1000)+'k' : v) : v }},
       },
     },
   });
@@ -2204,7 +2259,7 @@ async function renderUsersTable() {
       ? (dl > 0 ? `<span class="tag tag-green dot">актив.</span>` : `<span class="tag tag-red dot">истёк</span>`)
       : `<span class="tag tag-gray dot">нет</span>`;
     const dlCell = sub
-      ? (dl > 0 ? `<span class="mono">${fmtDate(sub.expires_at)}</span> <span class="muted">(${dl} дн)</span>` : '<span class="muted">—</span>')
+      ? (dl > 0 ? `<span class="mono">${fmtDate(sub.expires_at)}</span> <span class="muted">(${ruDays(dl)})</span>` : '<span class="muted">—</span>')
       : '<span class="muted">—</span>';
     return `<tr class="clickable" data-uid="${u.user_id}">
       <td><div class="u-cell">${avaHtml(u)}<div><div class="u-name">${esc(displayName(u))}</div><div class="u-handle">${esc([u.first_name, u.last_name].filter(Boolean).join(' ') || '')}</div></div></div></td>
@@ -2277,7 +2332,7 @@ function openUserSheet(uid) {
       ${sub ? `
         <div class="info"><span class="info-k">Тариф</span><span class="info-v">${sub.devices} уст.</span></div>
         <div class="info"><span class="info-k">Старт</span><span class="info-v">${fmtDateTime(sub.started_at)}</span></div>
-        <div class="info"><span class="info-k">Истекает</span><span class="info-v">${fmtDateTime(sub.expires_at)} <span class="muted">(${daysLeft(sub.expires_at)} дн)</span></span></div>
+        <div class="info"><span class="info-k">Истекает</span><span class="info-v">${fmtDateTime(sub.expires_at)} <span class="muted">(${ruDays(daysLeft(sub.expires_at))})</span></span></div>
         <div class="info"><span class="info-k">Ссылка</span><a class="info-v info-link mono" style="font-size:11px" href="${esc(sub.sub_url || '#')}" target="_blank" rel="noopener">…${esc((sub.sub_url || '').slice(-32))}</a></div>
       ` : '<div class="empty" style="padding:18px 0"><div class="title" style="font-size:13px">Активной подписки нет</div></div>'}
       <div class="flex gap-2 mt-3">
@@ -2716,7 +2771,7 @@ function renderPromosTable() {
     const st = promoStatus(p);
     const max = p.max_uses == null ? '∞' : p.max_uses;
     const usedPct = p.max_uses == null ? 0 : Math.min(100, (p.uses_count || 0) / p.max_uses * 100);
-    const valDisplay = p.type === 'percent' ? `−${p.value}%` : `+${p.value} дн`;
+    const valDisplay = p.type === 'percent' ? `−${p.value}%` : `+${ruDays(p.value)}`;
     return `<tr data-pid="${p.id}">
       <td><span class="mono" style="font-size:13px;font-weight:600;color:var(--accent-2);letter-spacing:.05em">${esc(p.code)}</span>${p.description ? `<div class="muted" style="font-size:11px;margin-top:2px">${esc(p.description)}</div>` : ''}</td>
       <td>${p.type === 'percent' ? '<span class="tag tag-blue">скидка %</span>' : '<span class="tag tag-purple">бонус дней</span>'}</td>
@@ -3532,7 +3587,7 @@ async function grantSubscription() {
     if (r.success) {
       const parts = [];
       if (changeDevices) parts.push(`устройств: ${r.devices}`);
-      if (changeDays) parts.push(`+${body.extend_days} дн`);
+      if (changeDays) parts.push(`+${ruDays(body.extend_days)}`);
       toast(`Подписка обновлена · ${parts.join(' · ')} · ${r.servers || '?'} серверов`);
       closeModal('grantModal');
       try { await sbUpdate('users', 'user_id=eq.' + uid, { client_uuid: r.uuid }); } catch (e) {}
@@ -3581,13 +3636,13 @@ async function grantBonusDays() {
         body: JSON.stringify({ user_id: uid, devices: sub.devices, days }),
       });
       if (!r.success) throw new Error(r.error || 'unknown');
-      toast(`Подписка продлена на ${days} дней`);
+      toast(`Подписка продлена на ${ruDays(days)}`);
     } else {
       const u = userById(uid);
       const cur = (u && u.bonus_days) || 0;
       await sbUpdate('users', 'user_id=eq.' + uid, { bonus_days: cur + days });
       if (u) u.bonus_days = cur + days;
-      toast(`+${days} дней в копилке (применятся при следующей оплате)`);
+      toast(`+${ruDays(days)} в копилке (применятся при следующей оплате)`);
     }
     closeModal('bonusModal');
     await loadAll();
@@ -4492,6 +4547,7 @@ function drawMonChart(canvasId, key, byServer, codes, valueFn) {
     };
   });
 
+  const t = chartTheme();
   monState.charts[canvasId] = new Chart(ctx, {
     type: 'line',
     data: { datasets },
@@ -4499,11 +4555,11 @@ function drawMonChart(canvasId, key, byServer, codes, valueFn) {
       responsive: true, maintainAspectRatio: false,
       interaction: { mode: 'nearest', intersect: false },
       plugins: {
-        legend: { display: true, labels: { color: '#b4b9c8', font: { family: 'Geist Mono', size: 10 }, boxWidth: 10, boxHeight: 10, padding: 8 } },
+        legend: { display: true, labels: { color: t.legend, font: { family: t.fontMono, size: 10 }, boxWidth: 10, boxHeight: 10, padding: 8 } },
         tooltip: {
-          backgroundColor: '#0b1428', borderColor: 'rgba(120,160,220,0.18)', borderWidth: 1, padding: 8,
-          titleColor: '#ecf3ff', bodyColor: '#afc3e0',
-          titleFont: { family: 'Geist Mono', size: 11 }, bodyFont: { family: 'Geist', size: 12 },
+          backgroundColor: t.tooltipBg, borderColor: t.tooltipBorder, borderWidth: 1, padding: 8,
+          titleColor: t.tooltipTitle, bodyColor: t.tooltipBody,
+          titleFont: { family: t.fontMono, size: 11 }, bodyFont: { family: t.fontSans, size: 12 },
           callbacks: {
             title: items => items.length ? new Date(items[0].parsed.x).toLocaleString('ru-RU') : '',
             label: c => {
@@ -4517,10 +4573,10 @@ function drawMonChart(canvasId, key, byServer, codes, valueFn) {
       },
       scales: {
         x: { type: 'time', time: { tooltipFormat: 'HH:mm', displayFormats: { minute: 'HH:mm', hour: 'HH:mm' } },
-             grid: { display: false }, ticks: { color: '#7290b8', font: { family: 'Geist Mono', size: 10 }, maxRotation: 0, autoSkipPadding: 40 } },
+             grid: { display: false }, ticks: { color: t.tick, font: { family: t.fontMono, size: 10 }, maxRotation: 0, autoSkipPadding: 40 } },
         y: isStep
-          ? { min: -0.1, max: 1.1, grid: { color: 'rgba(120,160,220,0.08)' }, ticks: { color: '#7290b8', font: { family: 'Geist Mono', size: 10 }, stepSize: 1, callback: v => v === 1 ? 'UP' : v === 0 ? 'DOWN' : '' } }
-          : { beginAtZero: true, grid: { color: 'rgba(120,160,220,0.08)' }, ticks: { color: '#7290b8', font: { family: 'Geist Mono', size: 10 } } },
+          ? { min: -0.1, max: 1.1, grid: { color: t.grid }, ticks: { color: t.tick, font: { family: t.fontMono, size: 10 }, stepSize: 1, callback: v => v === 1 ? 'UP' : v === 0 ? 'DOWN' : '' } }
+          : { beginAtZero: true, grid: { color: t.grid }, ticks: { color: t.tick, font: { family: t.fontMono, size: 10 } } },
       },
     },
   });
@@ -4664,7 +4720,7 @@ async function loadPulse() {
             ${mrrDeltaHtml}
           </div>
           <div class="pulse-value">${money(p.mrr)}</div>
-          <div class="pulse-foot">${p.expiring_soon || 0} истекают за 48ч</div>
+          <div class="pulse-foot">${p.expiring_soon || 0} ${ruExpire(p.expiring_soon || 0)} за 48ч</div>
         </div>
         <div class="pulse-card">
           <div class="pulse-card-head">
@@ -4698,6 +4754,10 @@ function ruPlural(n, one, few, many) {
   if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return few;
   return many;
 }
+// "N дней/дня/день" с корректным склонением — везде, где рядом с числом выводится «дн.».
+const ruDays = n => `${n} ${ruPlural(Math.abs(n), 'день', 'дня', 'дней')}`;
+// Глагол «истекает/истекают» согласованный с числом (0/2.../1 истекает — не «1 истекают»).
+const ruExpire = n => ruPlural(n, 'истекает', 'истекают', 'истекают');
 
 
 /* ==================== ANALYTICS ==================== */
