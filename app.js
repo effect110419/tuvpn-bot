@@ -52,6 +52,7 @@ const state = {
   currentPage: 'dashboard',
   usersPage: 0,
   subsPage: 0,
+  paymentsPage: 0,
   cmdActiveIdx: 0,
   cmdItems: [],
   loaded: false,
@@ -2027,68 +2028,45 @@ function renderUsers() {
       <div class="tbl-pagination" id="usersPagination"></div>
     </div>
   `;
-  $('#usersSearch').addEventListener('input', () => { state.usersPage = 0; renderUsersTable(); });
+  $('#usersSearch').addEventListener('input', debounce(() => { state.usersPage = 0; renderUsersTable(); }, 350));
   $('#usersFilter').addEventListener('change', () => { state.usersPage = 0; renderUsersTable(); });
   $('#usersCampaignFilter').addEventListener('change', () => { state.usersPage = 0; renderUsersTable(); });
   renderUsersTable();
 }
 
-function renderUsersTable() {
+// Серверная пагинация (Этап 8, по явному запросу владельца): страница грузится
+// запросом к /admin-api/users_list с limit/offset + фильтром/поиском на бэкенде,
+// а не срезом уже полностью загруженного state.users. state.users при этом
+// остаётся полностью загружен (loadAll) — он нужен другим разделам (дашборд,
+// рефералы, карточка юзера и т.д.), эта таблица его просто больше не листает.
+// _usersReqSeq — защита от гонки: если админ быстро меняет фильтр/страницу,
+// рендерим только ответ на САМЫЙ ПОСЛЕДНИЙ запрос, даже если более ранний
+// придёт позже.
+let _usersReqSeq = 0;
+async function renderUsersTable() {
   const filter = $('#usersFilter').value;
   const campFilter = ($('#usersCampaignFilter') || {}).value || 'all';
-  const search = ($('#usersSearch').value || '').toLowerCase().trim();
-  let users = state.users.slice();
+  const search = ($('#usersSearch').value || '').trim();
+  const page = state.usersPage || 0;
 
-  const now = new Date();
-  const ago7d = new Date(now - 7 * 86400000);
-  const paidSet = new Set(
-    (state.payments || []).filter(p => p.status === 'succeeded').map(p => Number(p.user_id))
-  );
-  const deviceSet = new Set(
-    (state.userDevices || []).filter(d => d.is_active).map(d => Number(d.user_id))
-  );
-  const referrerSet = new Set(
-    (state.refs || []).map(r => Number(r.referrer_id))
-  );
+  const mySeq = ++_usersReqSeq;
+  const qs = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE), filter, campaign: campFilter });
+  if (search) qs.set('search', search);
+  const resp = await proxy('/admin-api/users_list?' + qs.toString());
+  if (mySeq !== _usersReqSeq) return; // пришёл ответ на уже неактуальный запрос
 
-  users = users.filter(u => {
-    const uid = Number(u.user_id);
-    if (filter === 'active') return state.subs.some(s => Number(s.user_id) === uid && s.status === 'active' && new Date(s.expires_at) > now);
-    if (filter === 'none') return !state.subs.some(s => Number(s.user_id) === uid && s.status === 'active');
-    if (filter === 'paid') return paidSet.has(uid);
-    if (filter === 'trial_only') return !paidSet.has(uid);
-    if (filter === 'no_device') return !deviceSet.has(uid);
-    if (filter === 'new_7d') return new Date(u.created_at) >= ago7d;
-    if (filter === 'is_referrer') return referrerSet.has(uid);
-    if (filter === 'referred') return u.referrer_id != null;
-    if (filter === 'bonus') return (u.bonus_days || 0) > 0;
-    return true;
-  });
-
-  if (campFilter !== 'all') {
-    if (campFilter === 'direct') {
-      users = users.filter(u => !u.campaign_code);
-    } else {
-      users = users.filter(u => u.campaign_code === campFilter);
-    }
+  if (!resp || !resp.success) {
+    $('#usersTbody').innerHTML = `<tr><td colspan="8"><div class="empty"><span class="emoji">${ICONS.alertTriangle}</span><div class="title">Не удалось загрузить</div></div></td></tr>`;
+    return;
   }
-
-  if (search) {
-    users = users.filter(u => {
-      const hay = [u.username, u.first_name, u.last_name, u.user_id].filter(Boolean).join(' ').toLowerCase();
-      return hay.includes(search);
-    });
-  }
-
-  const total = users.length;
+  const pageUsers = resp.data || [];
+  const total = resp.total || 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   if (state.usersPage >= totalPages) state.usersPage = totalPages - 1;
-  const page = state.usersPage;
-  const pageUsers = users.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
 
   $('#usersCounter').textContent = total + ' из ' + state.users.length;
   const tbody = $('#usersTbody');
-  if (!users.length) {
+  if (!pageUsers.length) {
     tbody.innerHTML = `<tr><td colspan="8"><div class="empty"><span class="emoji">${ICONS.search}</span><div class="title">Ничего не найдено</div></div></td></tr>`;
     const pg = $('#usersPagination'); if (pg) pg.innerHTML = '';
     return;
@@ -2291,59 +2269,41 @@ function renderSubs() {
       <div class="tbl-pagination" id="subsPagination"></div>
     </div>
   `;
-  $('#subsSearch').addEventListener('input', () => { state.subsPage = 0; renderSubsTable(); });
+  $('#subsSearch').addEventListener('input', debounce(() => { state.subsPage = 0; renderSubsTable(); }, 350));
   $('#subsFilter').addEventListener('change', () => { state.subsPage = 0; renderSubsTable(); });
   $('#subsDevFilter').addEventListener('change', () => { state.subsPage = 0; renderSubsTable(); });
   $('#subsExtraFilter').addEventListener('change', () => { state.subsPage = 0; renderSubsTable(); });
   renderSubsTable();
 }
 
-function renderSubsTable() {
+// Серверная пагинация — см. комментарий у renderUsersTable, тот же принцип.
+let _subsReqSeq = 0;
+async function renderSubsTable() {
   const f = $('#subsFilter').value;
   const dev = $('#subsDevFilter').value;
   const extra = ($('#subsExtraFilter') || {}).value || 'all';
   const searchEl = $('#subsSearch');
-  const search = (searchEl ? searchEl.value || '' : '').toLowerCase().trim();
-  let subs = state.subs.slice();
-  const now = new Date();
-  const today = now.toISOString().slice(0, 10);
+  const search = (searchEl ? searchEl.value || '' : '').trim();
+  const page = state.subsPage || 0;
 
-  if (f === 'active') subs = subs.filter(s => s.status === 'active' && new Date(s.expires_at) > now);
-  else if (f === 'today') subs = subs.filter(s => s.status === 'active' && s.expires_at.slice(0, 10) === today);
-  else if (f === 'expiring') subs = subs.filter(s => s.status === 'active' && daysLeft(s.expires_at) >= 0 && daysLeft(s.expires_at) <= 3);
-  else if (f === 'expired') subs = subs.filter(s => s.status !== 'active' || new Date(s.expires_at) <= now);
-  if (dev !== 'all') subs = subs.filter(s => Number(s.devices) === Number(dev));
+  const mySeq = ++_subsReqSeq;
+  const qs = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE), filter: f, devices: dev, extra });
+  if (search) qs.set('search', search);
+  const resp = await proxy('/admin-api/subs_list?' + qs.toString());
+  if (mySeq !== _subsReqSeq) return;
 
-  if (extra !== 'all') {
-    const deviceSet = new Set(
-      (state.userDevices || []).filter(d => d.is_active).map(d => Number(d.user_id))
-    );
-    // для multi: считаем сколько записей в subs у каждого user_id
-    const subCountMap = {};
-    (state.subs || []).forEach(s => { subCountMap[s.user_id] = (subCountMap[s.user_id] || 0) + 1; });
-
-    if (extra === 'no_device') subs = subs.filter(s => !deviceSet.has(Number(s.user_id)));
-    else if (extra === 'long_term') subs = subs.filter(s => daysLeft(s.expires_at) >= 90);
-    else if (extra === 'multi') subs = subs.filter(s => (subCountMap[s.user_id] || 0) >= 2);
+  if (!resp || !resp.success) {
+    $('#subsTbody').innerHTML = `<tr><td colspan="7"><div class="empty"><span class="emoji">${ICONS.alertTriangle}</span><div class="title">Не удалось загрузить</div></div></td></tr>`;
+    return;
   }
-  if (search) {
-    subs = subs.filter(s => {
-      const u = userById(s.user_id);
-      const hay = [u && u.username, u && u.first_name, u && u.last_name, s.user_id].filter(Boolean).join(' ').toLowerCase();
-      return hay.includes(search);
-    });
-  }
-  subs.sort((a, b) => new Date(a.expires_at) - new Date(b.expires_at));
-
-  const total = subs.length;
+  const pageSubs = resp.data || [];
+  const total = resp.total || 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   if (state.subsPage >= totalPages) state.subsPage = totalPages - 1;
-  const page = state.subsPage;
-  const pageSubs = subs.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
 
   $('#subsCounter').textContent = total + ' шт';
   const tbody = $('#subsTbody');
-  if (!subs.length) {
+  if (!pageSubs.length) {
     tbody.innerHTML = `<tr><td colspan="7"><div class="empty"><span class="emoji">${ICONS.inbox}</span><div class="title">Подписок нет</div></div></td></tr>`;
     const pg = $('#subsPagination'); if (pg) pg.innerHTML = '';
     return;
@@ -2440,11 +2400,12 @@ function renderPayments() {
           <tbody id="paymentsTbody"></tbody>
         </table>
       </div>
+      <div class="tbl-pagination" id="paymentsPagination"></div>
     </div>
   `;
-  $('#paymentsSearch').addEventListener('input', renderPaymentsTable);
-  $('#paymentsFilter').addEventListener('change', renderPaymentsTable);
-  $('#paymentsReceiptFilter').addEventListener('change', renderPaymentsTable);
+  $('#paymentsSearch').addEventListener('input', debounce(() => { state.paymentsPage = 0; renderPaymentsTable(); }, 350));
+  $('#paymentsFilter').addEventListener('change', () => { state.paymentsPage = 0; renderPaymentsTable(); });
+  $('#paymentsReceiptFilter').addEventListener('change', () => { state.paymentsPage = 0; renderPaymentsTable(); });
   $('#exportCsvBtn').addEventListener('click', exportPaymentsCsv);
   renderPaymentsTable();
 }
@@ -2486,20 +2447,34 @@ function exportPaymentsCsv() {
   toast('CSV скачан', 'success');
 }
 
-function renderPaymentsTable() {
+// Серверная пагинация — см. комментарий у renderUsersTable, тот же принцип.
+let _paymentsReqSeq = 0;
+async function renderPaymentsTable() {
   const f = $('#paymentsFilter').value;
   const rf = $('#paymentsReceiptFilter').value;
-  const search = ($('#paymentsSearch').value || '').toLowerCase().trim();
-  let list = state.payments.slice();
-  if (f !== 'all') list = list.filter(p => p.status === f);
-  if (rf === 'pending') list = list.filter(p => p.status === 'succeeded' && p.receipt_status !== 'registered' && p.receipt_status !== 'not_required');
-  if (rf === 'registered') list = list.filter(p => p.receipt_status === 'registered');
-  if (search) list = list.filter(p => [p.email, p.provider_payment_id, p.user_id].some(x => String(x || '').toLowerCase().includes(search)));
+  const search = ($('#paymentsSearch').value || '').trim();
+  const page = state.paymentsPage || 0;
 
-  $('#paymentsCounter').textContent = list.length + ' шт';
+  const mySeq = ++_paymentsReqSeq;
+  const qs = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE), filter: f, receipt_filter: rf });
+  if (search) qs.set('search', search);
+  const resp = await proxy('/admin-api/payments_list?' + qs.toString());
+  if (mySeq !== _paymentsReqSeq) return;
+
+  if (!resp || !resp.success) {
+    $('#paymentsTbody').innerHTML = `<tr><td colspan="9"><div class="empty"><span class="emoji">${ICONS.alertTriangle}</span><div class="title">Не удалось загрузить</div></div></td></tr>`;
+    return;
+  }
+  const list = resp.data || [];
+  const total = resp.total || 0;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  if (state.paymentsPage >= totalPages) state.paymentsPage = totalPages - 1;
+
+  $('#paymentsCounter').textContent = total + ' шт';
   const tbody = $('#paymentsTbody');
   if (!list.length) {
     tbody.innerHTML = `<tr><td colspan="9"><div class="empty"><span class="emoji">${ICONS.inbox}</span><div class="title">Платежей нет</div></div></td></tr>`;
+    const pg = $('#paymentsPagination'); if (pg) pg.innerHTML = '';
     return;
   }
   tbody.innerHTML = list.map(p => {
@@ -2507,7 +2482,7 @@ function renderPaymentsTable() {
     const stCls = p.status === 'succeeded' ? 'green' : p.status === 'pending' ? 'yellow' : p.status === 'canceled' ? 'red' : 'orange';
     const promoInfo = p.metadata && p.metadata.promo_code ? `<span class="tag tag-purple">${esc(p.metadata.promo_code)}</span>` : '<span class="muted">—</span>';
     const receiptCell = p.status !== 'succeeded' ? '<span class="muted">—</span>'
-      : p.receipt_status === 'registered' ? `<span class="tag tag-green">✓ оформлен</span>`
+      : p.receipt_status === 'registered' ? `<span class="tag tag-green">${ICONS.check} оформлен</span>`
       : p.receipt_status === 'not_required' ? `<span class="tag tag-gray">не нужен</span>`
       : `<span class="tag tag-yellow">${ICONS.clock} ждёт</span>`;
     return `<tr>
@@ -2521,7 +2496,7 @@ function renderPaymentsTable() {
       <td>${receiptCell}</td>
       <td><div class="row-acts">
         ${p.status === 'succeeded' && p.receipt_status !== 'registered' && p.receipt_status !== 'not_required' ? `<button class="btn btn-success btn-sm" data-act="mark" data-pid="${p.id}">${ICONS.check}</button>` : ''}
-        ${p.status === 'succeeded' && p.receipt_status === 'registered' ? `<button class="btn btn-ghost btn-sm" data-act="unmark" data-pid="${p.id}">↺</button>` : ''}
+        ${p.status === 'succeeded' && p.receipt_status === 'registered' ? `<button class="btn btn-ghost btn-sm" data-act="unmark" data-pid="${p.id}">${ICONS.refresh}</button>` : ''}
         ${p.confirmation_url && p.status === 'pending' ? `<a class="btn btn-ghost btn-sm" href="${esc(p.confirmation_url)}" target="_blank">${ICONS.ext}</a>` : ''}
       </div></td>
     </tr>`;
@@ -2529,6 +2504,10 @@ function renderPaymentsTable() {
 
   $$('#paymentsTbody [data-act="mark"]').forEach(b => b.addEventListener('click', () => openReceiptModal(Number(b.dataset.pid))));
   $$('#paymentsTbody [data-act="unmark"]').forEach(b => b.addEventListener('click', () => markReceipt(Number(b.dataset.pid), 'pending')));
+
+  const pg = $('#paymentsPagination');
+  if (pg) pg.innerHTML = renderPaginationControls(page, totalPages, total, 'payments');
+  bindPaginationClicks('paymentsPagination', 'payments', renderPaymentsTable);
 }
 
 async function markReceipt(payId, statusVal) {
