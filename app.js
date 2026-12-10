@@ -3226,7 +3226,7 @@ function openServerModal(sid = null) {
     $('#srvPubKey').value = s.public_key || '';
     $('#srvShortId').value = s.short_id || '';
     $('#srvSni').value = s.sni || 'www.bing.com';
-    $('#srvFlow').value = s.flow || 'xtls-rprx-vision';
+    $('#srvFlow').value = s.flow ?? '';
     $('#srvFp').value = s.fingerprint || 'chrome';
     if ($('#srvApiToken')) {
       $('#srvApiToken').value = s.api_token || '';
@@ -3284,7 +3284,7 @@ async function saveServer() {
     public_key: $('#srvPubKey').value.trim(),
     short_id: $('#srvShortId').value.trim(),
     sni: $('#srvSni').value.trim() || 'www.bing.com',
-    flow: $('#srvFlow').value.trim() || 'xtls-rprx-vision',
+    flow: $('#srvFlow').value.trim(),
     fingerprint: $('#srvFp').value,
     sort_order: parseInt($('#srvSort').value) || 0,
     is_active: $('#srvActive').checked,
@@ -3292,7 +3292,9 @@ async function saveServer() {
 
   // Validate. panel_password обязателен только при создании — при редактировании
   // GET отдаёт его замаскированным (пустая строка), пустое поле значит "не менять".
-  const required = ['code', 'country_name', 'panel_url', 'panel_login', 'server_ip', 'public_key', 'short_id'];
+  // public_key/short_id НЕ обязательны — пустые у WS-серверов за Cloudflare (см.
+  // docs/vpn-servers-ip-block-runbook.md п.12), это не Reality-сервер.
+  const required = ['code', 'country_name', 'panel_url', 'panel_login', 'server_ip'];
   if (!isEdit) required.push('panel_password');
   for (const f of required) {
     if (!data[f]) { toast(`Заполните поле: ${f}`, 'error'); return; }

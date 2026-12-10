@@ -136,6 +136,21 @@ PUBLIC_KEY = "9q2JxVMnpr1nvhK407R0ymy5k-W_tyE_iEvSLJTXWg8"
 SHORT_ID = "d1a247d5a8"
 sb = create_client(SUPABASE_URL, SUPABASE_KEY)
 
+# === РКН-блокировки 2026-11 === — доп. сервер за Cloudflare Tunnel, см. docs/vpn-servers-ip-block-runbook.md п.9.
+# Включается вручную после проверки, что vpn.tuvpn.ru резолвится через Cloudflare.
+CF_UNIVERSAL_ENABLED = True
+CF_UNIVERSAL_SERVER = {
+    "country_flag": "🌐",
+    "country_name": "Обход блокировок",
+    "server_ip": "vpn.tuvpn.ru",
+    "server_port": 443,
+    "sni": "vpn.tuvpn.ru",
+    "public_key": None,
+    "short_id": None,
+    "flow": None,
+    "fingerprint": "chrome",
+}
+
 # ====================== RBAC ======================
 # Суперадмин задаётся в коде (не в БД) — исторически единственный владелец сервиса.
 SUPERADMIN_ID = 784871620
@@ -449,17 +464,20 @@ def xui_v3_add_client(server, client_uuid, uid, devices, expire_ms, skip_check=F
         existing = xui_v3_list_uuids(server)
         if existing is not None and client_uuid in existing:
             return True, "already exists"
+    client_obj = {
+        "id": client_uuid,
+        "email": f"user_{uid}",
+        "limitIp": devices,
+        "totalGB": 0,
+        "expiryTime": expire_ms,
+        "enable": True,
+    }
+    # WS/XHTTP-серверы за Cloudflare (public_key пуст) — flow только для XTLS-direct/Reality.
+    if server.get("public_key"):
+        client_obj["flow"] = "xtls-rprx-vision"
     payload = {
         "inboundIds": [iid],
-        "client": {
-            "id": client_uuid,
-            "email": f"user_{uid}",
-            "limitIp": devices,
-            "totalGB": 0,
-            "expiryTime": expire_ms,
-            "enable": True,
-            "flow": "xtls-rprx-vision",
-        }
+        "client": client_obj,
     }
     try:
         r = session.post(f"{url}/panel/api/clients/add", json=payload, timeout=15)
@@ -646,13 +664,18 @@ def admin_restart_xray(server_id):
     return jsonify({"success": ok, "message": message})
 
 
-def _v3_patch_client(c, client_uuid, devices, expire_ms):
-    """Обновляет поля клиента в inbound-объекте."""
+def _v3_patch_client(c, client_uuid, devices, expire_ms, server=None):
+    """Обновляет поля клиента в inbound-объекте.
+    flow выставляем только для Reality-серверов (есть public_key) — на WS/XHTTP
+    за Cloudflare (public_key пуст) XTLS-flow несовместим с транспортом."""
     c["id"] = client_uuid
     c["limitIp"] = devices
     c["expiryTime"] = expire_ms
     c["enable"] = True
-    c["flow"] = "xtls-rprx-vision"
+    if server is None or server.get("public_key"):
+        c["flow"] = "xtls-rprx-vision"
+    else:
+        c.pop("flow", None)
 
 
 def xui_v3_update_client(server, client_uuid, uid, devices, expire_ms):
@@ -673,7 +696,7 @@ def xui_v3_update_client(server, client_uuid, uid, devices, expire_ms):
     # Сначала ищем по UUID (точное совпадение)
     for c in clients:
         if c.get("id") == client_uuid:
-            _v3_patch_client(c, client_uuid, devices, expire_ms)
+            _v3_patch_client(c, client_uuid, devices, expire_ms, server=server)
             found = True
             break
 
@@ -683,7 +706,7 @@ def xui_v3_update_client(server, client_uuid, uid, devices, expire_ms):
         for c in clients:
             if c.get("email") == expected_email:
                 old_uuid = c.get("id", "?")[:8]
-                _v3_patch_client(c, client_uuid, devices, expire_ms)
+                _v3_patch_client(c, client_uuid, devices, expire_ms, server=server)
                 print(f"[{server.get('country_name','?')}] v3 email-migrate {expected_email}: {old_uuid}→{client_uuid[:8]}")
                 found = True
                 break
@@ -738,13 +761,13 @@ def xui_v3_bulk_sync(server, subs_list):
         expected_email = f"user_{item['uid']}"
 
         if cuuid in existing_by_uuid:
-            _v3_patch_client(existing_by_uuid[cuuid], cuuid, item["devices"], item["expire_ms"])
+            _v3_patch_client(existing_by_uuid[cuuid], cuuid, item["devices"], item["expire_ms"], server=server)
             updated_uuids.add(cuuid)
         elif expected_email in existing_by_email:
             # UUID нет, email совпадает — мигрируем старый UUID на актуальный
             old_c = existing_by_email[expected_email]
             old_uuid_full = old_c.get("id") or ""
-            _v3_patch_client(old_c, cuuid, item["devices"], item["expire_ms"])
+            _v3_patch_client(old_c, cuuid, item["devices"], item["expire_ms"], server=server)
             existing_by_uuid.pop(old_uuid_full, None)
             existing_by_uuid[cuuid] = old_c
             existing_by_email[expected_email] = old_c
@@ -827,17 +850,20 @@ def xui_add_client_on_server(server, client_uuid, uid, devices, expire_ms):
         try:
             session, server = _get_v2_session(server, force_relogin=(attempt > 0))
             ts = int(datetime.utcnow().timestamp())
+            client_obj = {
+                "id": client_uuid,
+                "email": f"user_{uid}_{ts}",
+                "limitIp": devices,
+                "totalGB": 0,
+                "expiryTime": expire_ms,
+                "enable": True,
+            }
+            # WS/XHTTP-серверы за Cloudflare (public_key пуст) — flow только для Reality.
+            if server.get("public_key"):
+                client_obj["flow"] = "xtls-rprx-vision"
             payload = {
                 "id": int(server["inbound_id"]),
-                "settings": json.dumps({"clients": [{
-                    "id": client_uuid,
-                    "email": f"user_{uid}_{ts}",
-                    "limitIp": devices,
-                    "totalGB": 0,
-                    "expiryTime": expire_ms,
-                    "enable": True,
-                    "flow": "xtls-rprx-vision",
-                }]}),
+                "settings": json.dumps({"clients": [client_obj]}),
             }
             url = server["panel_url"].rstrip("/")
             with _v2_server_semaphores[url]:
@@ -873,17 +899,19 @@ def xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms):
         try:
             session, server = _get_v2_session(server, force_relogin=(attempt > 0))
             ts = int(datetime.utcnow().timestamp())
+            client_obj = {
+                "id": client_uuid,
+                "email": f"user_{uid}_{ts}",
+                "limitIp": devices,
+                "totalGB": 0,
+                "expiryTime": expire_ms,
+                "enable": True,
+            }
+            if server.get("public_key"):
+                client_obj["flow"] = "xtls-rprx-vision"
             payload = {
                 "id": int(server["inbound_id"]),
-                "settings": json.dumps({"clients": [{
-                    "id": client_uuid,
-                    "email": f"user_{uid}_{ts}",
-                    "limitIp": devices,
-                    "totalGB": 0,
-                    "expiryTime": expire_ms,
-                    "enable": True,
-                    "flow": "xtls-rprx-vision",
-                }]}),
+                "settings": json.dumps({"clients": [client_obj]}),
             }
             url = server["panel_url"].rstrip("/")
             with _v2_server_semaphores[url]:
@@ -1342,6 +1370,14 @@ def subscription(client_uuid):
         servers = []
     if not servers:
         return Response("No active servers", status=503)
+
+    # === РКН-блокировки 2026-11 === — доп. сервер за Cloudflare Tunnel (VLESS+WS+TLS,
+    # не Reality) для обхода DPI-блокировки по сигнатуре протокола. Не в таблице servers —
+    # отдельный raw-xray на релее, не управляется через 3X-UI (xui_* форсят XTLS-flow,
+    # несовместимый с ws). Синхронизация клиентов — отдельным cron-скриптом на APP.
+    # См. docs/vpn-servers-ip-block-runbook.md п.9.
+    if CF_UNIVERSAL_ENABLED:
+        servers = [CF_UNIVERSAL_SERVER] + servers
 
     expire_ts = get_client_expire(client_uuid)
     common_headers = {

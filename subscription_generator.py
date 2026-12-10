@@ -44,12 +44,20 @@ def build_vless_uri(server: dict, client_uuid: str) -> str:
     """vless:// URI для Shadowrocket и совместимых клиентов."""
     ip = server["server_ip"]
     port = int(server["server_port"])
+    remark = quote(f"{server['country_flag']} {server['country_name']}")
+    if _is_ws_transport(server):
+        host = server.get("sni") or ip
+        fp = server.get("fingerprint") or "chrome"
+        path = quote("/tuvpn-ws", safe="")
+        return (
+            f"vless://{client_uuid}@{ip}:{port}"
+            f"?type=ws&security=tls&path={path}&host={host}&sni={host}&fp={fp}#{remark}"
+        )
     pbk = server["public_key"]
     sid = server["short_id"]
     sni = server.get("sni") or "www.bing.com"
     fp = server.get("fingerprint") or "chrome"
     flow = server.get("flow") or "xtls-rprx-vision"
-    remark = quote(f"{server['country_flag']} {server['country_name']}")
     return (
         f"vless://{client_uuid}@{ip}:{port}"
         f"?type=tcp&security=reality&pbk={pbk}&fp={fp}"
@@ -106,9 +114,38 @@ def _build_inbounds() -> list:
     ]
 
 
+def _is_ws_transport(server: dict) -> bool:
+    """Сервер без public_key — это не Reality, а VLESS+WS+TLS за Cloudflare
+    (обход DPI-блокировок РКН, см. docs/vpn-servers-ip-block-runbook.md п.9).
+    23.11.2026: пробовали мигрировать на XHTTP — оказался нестабильным, откатили на WS."""
+    return not server.get("public_key")
+
+
 def _build_outbounds(server: dict, client_uuid: str) -> list:
-    return [
-        {
+    if _is_ws_transport(server):
+        host = server.get("sni") or server["server_ip"]
+        proxy_outbound = {
+            "tag": "proxy",
+            "protocol": "vless",
+            "settings": {
+                "vnext": [{
+                    "address": server["server_ip"],
+                    "port": int(server["server_port"]),
+                    "users": [{
+                        "id": client_uuid,
+                        "encryption": "none",
+                    }],
+                }],
+            },
+            "streamSettings": {
+                "network": "ws",
+                "security": "tls",
+                "wsSettings": {"path": "/tuvpn-ws", "headers": {"Host": host}},
+                "tlsSettings": {"serverName": host, "fingerprint": server.get("fingerprint") or "chrome"},
+            },
+        }
+    else:
+        proxy_outbound = {
             "tag": "proxy",
             "protocol": "vless",
             "settings": {
@@ -133,7 +170,9 @@ def _build_outbounds(server: dict, client_uuid: str) -> list:
                     "shortId": server["short_id"],
                 },
             },
-        },
+        }
+    return [
+        proxy_outbound,
         {"tag": "direct", "protocol": "freedom"},
         {"tag": "block", "protocol": "blackhole"},
         {"tag": "dns-out", "protocol": "dns"},  # === DNS/ROUTING FIX 2026-05 === — DNS напрямую, не через VPN
