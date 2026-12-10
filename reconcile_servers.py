@@ -45,7 +45,7 @@ def main():
         try:
             bf = backfill_server_clients(srv)
         except Exception as e:
-            bf = {"ok": 0, "failed": 0, "failures": [str(e)[:150]]}
+            bf = {"ok": 0, "failed": 0, "failures": [str(e)[:150]], "error": str(e)[:150]}
         bf_failed = bf.get("failed", 0)
         bf_ok = bf.get("ok", 0)
 
@@ -56,13 +56,20 @@ def main():
         cl_removed = cl.get("removed", 0)
         cl_error = cl.get("error")
 
+        panel_down = (
+            (bf.get("error") or "").startswith("cannot read")
+            or cl_error in ("cannot read inbound",)
+            or (bf_ok == 0 and bf_failed and bf.get("total", bf_failed) == bf_failed and cl_error)
+        )
+        if panel_down:
+            log.warning(f"{code}: панель не ответила, сверку не шлём в Telegram ({cl_error or bf.get('error') or 'all clients failed'})")
+            continue
+
         total_removed += cl_removed
         total_errors += bf_failed + (1 if cl_error else 0)
 
         log.info(f"{code}: backfill ok={bf_ok} failed={bf_failed} | cleanup removed={cl_removed} error={cl_error}")
 
-        # В отчёт Максиму попадает только то, что реально поправили/сломалось —
-        # успешный no-op backfill (ok=N, failed=0) не в счёт.
         if bf_failed or cl_removed or cl_error:
             part = f"<b>{code}</b>: "
             bits = []

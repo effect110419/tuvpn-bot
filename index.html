@@ -24,7 +24,7 @@
 <link rel="preload" href="fonts/inter-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/inter-cyrillic-600-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="fonts/fonts.css">
-<link rel="stylesheet" href="styles.css?v=__BUILD__">
+<link rel="stylesheet" href="styles.css?v=20261211g">
 
 </head>
 <body>
@@ -39,11 +39,11 @@
 
     <!-- Шаг 1: ввод идентификатора -->
     <div id="loginStep1">
-      <label style="display:block; font-size:12px; color:var(--fg-3); margin-bottom:6px; letter-spacing:.03em; text-transform:uppercase">Логин</label>
+      <label style="display:block; font-size: 14px; color:var(--fg-3); margin-bottom:6px; letter-spacing:.03em; text-transform:uppercase">Логин</label>
       <div class="login-input-wrap">
         <input id="loginTgIdInput" class="input" type="text" inputmode="numeric" pattern="[0-9]*"
                placeholder="" autocomplete="off"
-               style="width:100%; text-align:center; letter-spacing:.05em; font-size:16px">
+               style="width:100%; text-align:center; letter-spacing:.05em; font-size: 17.5px">
         <div id="loginTgSuggest" class="login-suggest" hidden></div>
       </div>
       <button class="btn btn-primary" id="loginRequestBtn" style="width:100%">Продолжить</button>
@@ -51,15 +51,15 @@
 
     <!-- Шаг 2: ввод кода -->
     <div id="loginStep2" style="display:none">
-      <label style="display:block; font-size:12px; color:var(--fg-3); margin-bottom:6px; letter-spacing:.03em; text-transform:uppercase">Код подтверждения</label>
+      <label style="display:block; font-size: 14px; color:var(--fg-3); margin-bottom:6px; letter-spacing:.03em; text-transform:uppercase">Код подтверждения</label>
       <input id="loginCodeInput" class="input" type="text" inputmode="numeric" pattern="[0-9]*"
              maxlength="6" placeholder="000000" autocomplete="one-time-code"
-             style="width:100%; text-align:center; letter-spacing:.3em; font-size:26px; margin-bottom:10px; font-weight:700">
+             style="width:100%; text-align:center; letter-spacing:.3em; font-size: 28px; margin-bottom:10px; font-weight:700">
       <button class="btn btn-primary" id="loginVerifyBtn" style="width:100%; margin-bottom:8px">Войти</button>
       <button class="btn btn-ghost btn-sm" id="loginBackBtn" style="width:100%">← Назад</button>
     </div>
 
-    <div id="loginError" style="display:none; margin-top:12px; padding:10px 14px; background:rgba(220,80,80,0.1); border:1px solid rgba(220,80,80,0.3); border-radius:8px; color:#ff8888; font-size:13px; text-align:center"></div>
+    <div id="loginError" style="display:none; margin-top:12px; padding:10px 14px; background:rgba(220,80,80,0.1); border:1px solid rgba(220,80,80,0.3); border-radius:8px; color:#ff8888; font-size: 15px; text-align:center"></div>
   </div>
 </div>
 
@@ -74,7 +74,7 @@
   padding: 32px;
   gap: 12px;
   color: var(--fg-3);
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .loading-indicator .spinner {
@@ -99,7 +99,7 @@
 }
 
 .pagination-info {
-  font-size: 12px;
+  font-size: 14px;
   color: var(--fg-3);
   margin-top: 8px;
 }
@@ -126,15 +126,15 @@
     display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px;
   ">
     <div style="display:flex;align-items:center;gap:12px">
-      <div style="width:32px;height:32px;background:linear-gradient(135deg,#5b8def,#c084fc);border-radius:7px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:18px;font-family:system-ui">T</div>
-      <span style="font-size:20px;font-weight:700;color:var(--fg-1,#e8eaef)">TuVPN Admin</span>
+      <div style="width:32px;height:32px;background:linear-gradient(135deg,#5b8def,#c084fc);border-radius:7px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size: 19.5px;font-family:system-ui">T</div>
+      <span style="font-size: 22px;font-weight:700;color:var(--fg-1,#e8eaef)">TuVPN Admin</span>
     </div>
     <div style="display:flex;gap:6px;align-items:center">
       <div class="sk-dot" style="width:8px;height:8px;border-radius:50%;background:var(--accent,#5b8def);animation:skPulse 1.2s .0s ease-in-out infinite"></div>
       <div class="sk-dot" style="width:8px;height:8px;border-radius:50%;background:var(--accent,#5b8def);animation:skPulse 1.2s .2s ease-in-out infinite"></div>
       <div class="sk-dot" style="width:8px;height:8px;border-radius:50%;background:var(--accent,#5b8def);animation:skPulse 1.2s .4s ease-in-out infinite"></div>
     </div>
-    <div style="font-size:13px;color:var(--fg-3,#6b7280);margin-top:-6px" id="appLoadingText">Загрузка данных...</div>
+    <div style="font-size: 15px;color:var(--fg-3,#6b7280);margin-top:-6px" id="appLoadingText">Загрузка данных...</div>
   </div>
   <style>@keyframes skPulse{0%,100%{opacity:.3;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}</style>
 
@@ -234,16 +234,16 @@
         <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg></span>
         <span>Финансы</span>
       </div>
-      <div class="nav-section superadmin-only" style="display:none">Инструменты</div>
-      <div class="nav-item superadmin-only" data-page="audit" style="display:none">
+      <div class="nav-section">Инструменты</div>
+      <div class="nav-item" data-page="audit">
         <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg></span>
         <span>Диагностика</span>
       </div>
-      <div class="nav-item superadmin-only" data-page="watchlist" style="display:none">
+      <div class="nav-item" data-page="watchlist">
         <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></span>
         <span>VIP-мониторинг</span>
       </div>
-      <div class="nav-item superadmin-only" data-page="blocked" style="display:none">
+      <div class="nav-item" data-page="blocked">
         <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="4.93" x2="19.07" y1="4.93" y2="19.07"/></svg></span>
         <span>Блокировки бота</span>
       </div>
@@ -366,7 +366,6 @@
       <div class="page" id="page-monitor"></div>
       <div class="page" id="page-analytics"></div>
       <div class="page" id="page-finance"></div>
-      <div class="page" id="page-roles"></div>
       <div class="page" id="page-audit"></div>
       <div class="page" id="page-watchlist"></div>
       <div class="page" id="page-blocked"></div>
@@ -407,7 +406,7 @@
     <div class="modal-body">
       <div class="field">
         <label class="label">Telegram ID пользователя</label>
-        <input id="grantUid" class="input mono" placeholder="784871620" inputmode="numeric">
+        <input id="grantUid" class="input" placeholder="Имя, @username или Telegram ID" autocomplete="off">
         <div class="help" id="grantUserHint">Пользователь должен сначала запустить бот.</div>
       </div>
 
@@ -507,8 +506,8 @@
           <span class="toggle-slider"></span>
         </label>
         <div>
-          <div style="font-size:13px;font-weight:500">Повторное использование</div>
-          <div style="font-size:11px;color:var(--fg-3)">Один пользователь может применить промокод несколько раз</div>
+          <div style="font-size: 15px;font-weight:500">Повторное использование</div>
+          <div style="font-size: 13px;color:var(--fg-3)">Один пользователь может применить промокод несколько раз</div>
         </div>
       </div>
       <div class="help" id="promoHelp">Скидка снижает итоговую сумму платежа в %.</div>
@@ -711,7 +710,7 @@
         </div>
         <div class="field" style="display:flex; align-items:flex-end; gap:10px">
           <label class="toggle"><input type="checkbox" id="srvActive" checked><span class="toggle-slider"></span></label>
-          <span style="font-size:13px; color:var(--fg-2)">Сервер активен</span>
+          <span style="font-size: 15px; color:var(--fg-2)">Сервер активен</span>
         </div>
       </div>
     </div>
@@ -800,7 +799,7 @@
       </div>
       <div class="field" style="display:flex; align-items:flex-end; gap:10px">
         <label class="toggle"><input type="checkbox" id="campActive" checked><span class="toggle-slider"></span></label>
-        <span style="font-size:13px; color:var(--fg-2)">Кампания активна</span>
+        <span style="font-size: 15px; color:var(--fg-2)">Кампания активна</span>
       </div>
     </div>
 
@@ -830,9 +829,9 @@
   <div class="modal lg" id="userSheet">
     <div class="modal-head">
       <div class="u-cell" style="flex:1">
-        <div class="u-ava" id="sheetAva" style="width:36px;height:36px;font-size:14px">U</div>
+        <div class="u-ava" id="sheetAva" style="width:36px;height:36px;font-size: 16px">U</div>
         <div style="min-width:0">
-          <div id="sheetName" style="font-size:14.5px;font-weight:700">—</div>
+          <div id="sheetName" style="font-size: 16.5px;font-weight:700">—</div>
           <div class="u-handle" id="sheetIdLine">—</div>
         </div>
       </div>
@@ -853,7 +852,7 @@
      ========================================================= -->
 <div class="toast-wrap" id="toastWrap"></div>
 
-<script src="app.js?v=__BUILD__" defer></script>
+<script src="app.js?v=20261211g" defer></script>
 
 <!-- ===== МОДАЛ РАССЫЛКИ ===== -->
 <div class="modal-bg" id="broadcastModal">
@@ -1019,7 +1018,7 @@
           <input type="checkbox" id="receiptSendSms">
           <span>Отправить уведомление пользователю в Telegram</span>
         </label>
-        <div class="help" style="margin-top:4px;margin-left:24px;font-size:12px">Если включено — пользователь получит сообщение со ссылкой на чек</div>
+        <div class="help" style="margin-top:4px;margin-left:24px;font-size: 14px">Если включено — пользователь получит сообщение со ссылкой на чек</div>
       </div>
       <div class="field" id="receiptPreviewWrap">
         <label class="label">Превью уведомления</label>
@@ -1119,76 +1118,6 @@
   </div>
 </div>
 
-<!-- ===== ROLE ===== -->
-<div class="modal-bg" id="roleModal">
-  <div class="modal lg">
-    <div class="modal-head">
-      <div class="modal-title" id="roleModalTitle">Новая роль</div>
-      <button class="icon-btn" data-close><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
-    </div>
-    <div class="modal-body">
-      <input type="hidden" id="roleId">
-      <div class="field"><label class="label">Название</label><input id="roleName" class="input" placeholder="Например: Менеджер поддержки"></div>
-      <div class="field"><label class="label">Описание</label><input id="roleDesc" class="input" placeholder="опционально"></div>
-      <div class="field"><label class="label">Права</label><div id="rolePermsHost"></div></div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn btn-ghost" data-close>Отмена</button>
-      <button class="btn btn-primary" id="roleSaveBtn">Сохранить</button>
-    </div>
-  </div>
-</div>
-
-<!-- ===== ADMIN ===== -->
-<div class="modal-bg" id="adminModal">
-  <div class="modal lg">
-    <div class="modal-head">
-      <div class="modal-title" id="adminModalTitle">Новый админ</div>
-      <button class="icon-btn" data-close><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
-    </div>
-    <div class="modal-body">
-      <div class="field"><label class="label">Telegram ID</label><input id="adminUserId" type="number" class="input"></div>
-      <div class="field"><label class="label">Полное имя</label><input id="adminFullName" class="input"></div>
-      <div class="field"><label class="label">@username</label><input id="adminUsername" class="input" placeholder="без @"></div>
-      <div class="field"><label class="label">Роль</label><select id="adminRole" class="select"></select></div>
-      <div class="field" style="display:flex;gap:8px;align-items:center">
-        <input id="adminActive" type="checkbox" checked>
-        <label for="adminActive" class="label" style="margin:0;cursor:pointer">Активен</label>
-      </div>
-      <div class="field"><label class="label">Доп. права (поверх роли)</label>
-        <div class="help">Зелёный + = добавить право сверх роли. Красный − = отозвать право из роли.</div>
-        <div id="adminPermsHost"></div>
-      </div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn btn-ghost" data-close>Отмена</button>
-      <button class="btn btn-primary" id="adminSaveBtn">Сохранить</button>
-    </div>
-  </div>
-</div>
-
-
-<!-- ===== Модалка "Недостаточно прав" ===== -->
-<div class="modal-bg" id="noPermModal">
-  <div class="modal" style="max-width:420px">
-    <div class="modal-head">
-      <div class="modal-title">Недостаточно прав</div>
-      <button class="icon-btn" data-close><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
-    </div>
-    <div class="modal-body" style="text-align:center; padding:24px 16px">
-      <div style="margin-bottom:10px;display:flex;justify-content:center;color:var(--fg-3)"><svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
-      <div style="font-size:15px; color:var(--fg); margin-bottom:6px">У вас нет права на действие:</div>
-      <div style="font-size:16px; color:var(--accent); font-weight:600; margin-bottom:10px"><span id="noPermAction">—</span></div>
-      <div style="font-size:11px; color:var(--fg-3); font-family:var(--font-mono, monospace); margin-bottom:14px"><span id="noPermKey"></span></div>
-      <div style="font-size:13px; color:var(--fg-3)">Обратитесь к администратору, если считаете это ошибкой.</div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn btn-primary" data-close style="width:100%">Понятно</button>
-    </div>
-  </div>
-</div>
-
-
 <!-- ===== ИСТОЧНИКИ ===== -->
 <div class="modal-bg" id="finSourcesModal">
   <div class="modal">
@@ -1199,7 +1128,7 @@
     <div class="modal-body">
       <div id="finSourcesList" style="margin-bottom:18px"></div>
       <div class="card" style="background:rgba(255,255,255,0.03); padding:12px">
-        <div class="card-title" style="font-size:13px; margin-bottom:8px">Добавить новый источник</div>
+        <div class="card-title" style="font-size: 15px; margin-bottom:8px">Добавить новый источник</div>
         <div class="field"><label class="label">Имя</label><input id="finSrcNewName" class="input" placeholder="Иван"></div>
         <div class="field"><label class="label">Код (латиницей, без пробелов)</label><input id="finSrcNewCode" class="input mono" placeholder="ivan"></div>
         <div class="field"><label class="label">Telegram ID (опционально)</label><input id="finSrcNewTgId" type="number" class="input"></div>
@@ -1228,7 +1157,7 @@
   </div>
 </div>
 
-    <script src="audit_frontend.js?v=__BUILD__" defer></script>
-    <script src="blocked_frontend.js?v=__BUILD__" defer></script>
+    <script src="audit_frontend.js?v=20261211g" defer></script>
+    <script src="blocked_frontend.js?v=20261211g" defer></script>
 </body>
 </html>

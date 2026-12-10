@@ -56,7 +56,7 @@ function renderBlocked() {
         </div>
         <div class="field" id="blkSingleWrap" style="display:none;margin-bottom:12px">
           <label class="label">Telegram ID</label>
-          <input id="blkSingleUid" class="input mono" placeholder="784871620" style="width:100%">
+          <input id="blkSingleUid" class="input" placeholder="Имя, @username или Telegram ID" autocomplete="off" style="width:100%">
         </div>
         <div class="field" id="blkListWrap" style="display:none;margin-bottom:12px">
           <label class="label">Список ID (через запятую или с новой строки)</label>
@@ -79,6 +79,7 @@ function renderBlocked() {
     $('#blkListWrap').style.display = v === 'custom_list' ? '' : 'none';
   });
   $('#blkCheckBtn').addEventListener('click', blkStartCheck);
+  if (typeof attachUserSuggest === 'function') attachUserSuggest($('#blkSingleUid'));
   blkLoadResults(); // показать результаты предыдущей проверки, если есть
 }
 
@@ -87,8 +88,8 @@ async function blkStartCheck() {
   const audience = $('#blkAudience').value;
   const body = { audience };
   if (audience === 'single') {
-    const uid = parseInt(($('#blkSingleUid').value || '').trim(), 10);
-    if (!uid) { toast('Введите Telegram ID', 'error'); return; }
+    const uid = resolveUserQuery($('#blkSingleUid').value || '');
+    if (!uid) { toast('Не нашёл пользователя. Выбери его из списка или введи точный ID.', 'error'); return; }
     body.target_user_id = uid;
   }
   if (audience === 'custom_list') {
@@ -162,7 +163,7 @@ function blkRenderSummary() {
   if (!el) return;
   const s = _blk.summary, m = _blk.meta;
   if (!m.checked_at && !Object.keys(s).length) {
-    el.innerHTML = `<div class="card" style="margin-bottom:16px"><div class="card-body" style="padding:16px;color:var(--fg-3);font-size:13px">Проверка ещё не запускалась (результаты хранятся до перезапуска сервиса).</div></div>`;
+    el.innerHTML = `<div class="card" style="margin-bottom:16px"><div class="card-body" style="padding:16px;color:var(--fg-3);font-size: 15px">Проверка ещё не запускалась (результаты хранятся до перезапуска сервиса).</div></div>`;
     return;
   }
   const chip = (label, n, cls) => n ? `<span class="blk-chip ${cls || ''}">${label}: <b>${n}</b></span>` : '';
@@ -174,7 +175,7 @@ function blkRenderSummary() {
         ${chip(`${ICONS.ghost} Аккаунт удалён`, s.deactivated, 'blk-tag-gray')}
         ${chip(`${ICONS.helpCircle} Чат не найден`, s.no_chat, 'blk-tag-gray')}
         ${chip(`${ICONS.alertTriangle} Не проверились`, s.unknown, 'blk-tag-yellow')}
-        <span style="margin-left:auto;font-size:11px;color:var(--fg-3)">
+        <span style="margin-left:auto;font-size: 13px;color:var(--fg-3)">
           проверено: ${m.total_checked || 0} · ${m.checked_at ? new Date(m.checked_at).toLocaleString('ru-RU') : '—'}
         </span>
       </div>
@@ -215,15 +216,15 @@ function blkRenderTable() {
               return `<tr class="${r.deletable ? '' : 'blk-row-protected'}">
                 <td>${r.deletable ? `<input type="checkbox" class="blk-sel" data-uid="${r.user_id}" ${checked}>` : ''}</td>
                 <td>
-                  <div style="font-weight:600;font-size:13px">${esc(r.name || '—')}</div>
-                  <div class="mono" style="font-size:11px;color:var(--fg-3)">${r.user_id}${r.username ? ' · @' + esc(r.username) : ''}</div>
+                  <div style="font-weight:600;font-size: 15px">${esc(r.name || '—')}</div>
+                  <div class="mono" style="font-size: 13px;color:var(--fg-3)">${r.user_id}${r.username ? ' · @' + esc(r.username) : ''}</div>
                 </td>
                 <td><span class="blk-chip ${st.cls}">${st.label}</span></td>
                 <td>${r.paid_total ? `<b>${r.paid_total} ₽</b>` : '<span style="color:var(--fg-3)">—</span>'}</td>
                 <td>${r.sub_status === 'active' ? '<span class="tag tag-green">активна</span>' : (r.sub_status === 'expired' ? 'истекла ' + fmtDate(r.sub_expires) : '—')}</td>
                 <td>${r.last_device_seen ? fmtDate(r.last_device_seen) : '—'}</td>
                 <td>${fmtDate(r.registered_at)}</td>
-                <td>${blockers || '<span style="color:var(--green);font-size:11px">можно удалить</span>'}</td>
+                <td>${blockers || '<span style="color:var(--green);font-size: 13px">можно удалить</span>'}</td>
               </tr>`;
             }).join('')}
           </tbody>
@@ -234,11 +235,11 @@ function blkRenderTable() {
     <div class="card" style="margin-top:14px;border-color:var(--red)">
       <div class="card-body" style="padding:16px">
         <div style="font-weight:700;margin-bottom:6px;color:var(--red)">Полная очистка</div>
-        <div style="font-size:12px;color:var(--fg-2);margin-bottom:10px">
+        <div style="font-size: 14px;color:var(--fg-2);margin-bottom:10px">
           Перед удалением каждый пользователь ещё раз проверяется вживую: если Telegram не подтвердит блокировку прямо в момент очистки — пользователь будет пропущен.
           Также автоматически пропускаются: активная подписка, активность устройств за 7 дней, админы, watchlist.
         </div>
-        <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:12px;cursor:pointer">
+        <label style="display:flex;align-items:center;gap:8px;font-size: 14px;margin-bottom:12px;cursor:pointer">
           <input type="checkbox" id="blkDelPayments">
           Удалить и историю платежей (по умолчанию платежи сохраняются для финансовой отчётности)
         </label>
@@ -321,7 +322,7 @@ function blkShowCleanupReport(j) {
   if (!el) return;
   const skipReason = (r) => (r.reasons || []).map(x => esc(_BLK_BLOCKERS[x] || x)).join(', ');
   el.innerHTML = `
-    <div style="font-size:12px">
+    <div style="font-size: 14px">
       <div style="margin-bottom:6px"><b>Отчёт:</b> удалено ${j.deleted_count || 0} · пропущено ${j.skipped_count || 0} · ошибок ${j.errors_count || 0}</div>
       ${(j.skipped || []).map(r => `<div class="blk-report-row">${r.user_id} — пропущен: ${skipReason(r)}</div>`).join('')}
       ${(j.errors || []).map(r => `<div class="blk-report-row" style="color:var(--red)">${ICONS.alertTriangle} ${r.user_id} — ${esc((r.errors || []).join('; '))}</div>`).join('')}
@@ -346,7 +347,7 @@ function blkShowCleanupReport(j) {
 (function () {
   const style = document.createElement('style');
   style.textContent = `
-    .blk-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:20px;font-size:11px;background:var(--bg-3);border:1px solid var(--border)}
+    .blk-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:20px;font-size: 13px;background:var(--bg-3);border:1px solid var(--border)}
     .blk-chip svg{flex-shrink:0}
     .blk-tag-red{background:var(--red-dim);color:var(--red);border-color:color-mix(in srgb, var(--red) 30%, transparent)}
     .blk-tag-green{background:var(--green-dim);color:var(--green);border-color:color-mix(in srgb, var(--green) 30%, transparent)}
@@ -355,8 +356,8 @@ function blkShowCleanupReport(j) {
     .blk-row-protected{opacity:.55}
     .blk-progress{height:6px;background:var(--bg-3);border-radius:3px;overflow:hidden}
     .blk-progress-fill{height:100%;background:var(--accent);border-radius:3px;transition:width .4s}
-    .blk-progress-txt{font-size:11px;color:var(--fg-3);margin-top:4px}
-    .blk-report-row{padding:2px 0;border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px}
+    .blk-progress-txt{font-size: 13px;color:var(--fg-3);margin-top:4px}
+    .blk-report-row{padding:2px 0;border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size: 13px}
     .blk-report-row:last-child{border-bottom:none}
   `;
   document.head.appendChild(style);

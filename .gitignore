@@ -4,6 +4,9 @@ __pycache__/
 *.pyc
 .env
 
+# Локальные креды. Не коммитить, не копировать на серверы.
+.access.local
+
 # Backup files
 *.backup
 *.backup*

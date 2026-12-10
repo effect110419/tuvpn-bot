@@ -1168,13 +1168,23 @@ async def process_successful_payment(message: types.Message):
 
     stars_amount = sp.total_amount  # уже в Stars (XTR)
     months_label = {"1": "1 месяц", "3": "3 месяца", "12": "1 год"}[months]
+    charge_id = sp.telegram_payment_charge_id or sp.provider_payment_charge_id
+
+    if charge_id:
+        try:
+            dup = sb.table("payments").select("id").eq("provider_payment_id", charge_id).limit(1).execute()
+            if dup.data:
+                logging.info(f"Stars payment {charge_id} уже обработан — повторное уведомление не шлём")
+                return
+        except Exception as e:
+            logging.error(f"Stars idempotency check failed: {e}")
 
     # Записываем платёж в БД
     try:
         sb.table("payments").insert({
             "provider": "telegram_stars",
             "user_id": user_id,
-            "provider_payment_id": sp.telegram_payment_charge_id or sp.provider_payment_charge_id or f"stars_{user_id}_{int(datetime.now().timestamp())}",
+            "provider_payment_id": charge_id or f"stars_{user_id}_{int(datetime.now().timestamp())}",
             "amount": stars_amount,
             "currency": "XTR",
             "devices": devices,

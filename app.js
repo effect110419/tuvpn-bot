@@ -114,7 +114,7 @@ function showLoadMoreButton(type, containerSelector) {
       <button class="btn btn-ghost" onclick="loadMore('${type}')" style="min-width: 140px;">
         ${ICONS.arrowDown} Загрузить еще
       </button>
-      <div style="margin-top: 8px; color: var(--text-muted); font-size: 12px;">
+      <div style="margin-top: 8px; color: var(--text-muted); font-size: 14px;">
         Показано ${state[type].length} из ${pag.total}
       </div>
     `;
@@ -127,7 +127,7 @@ function showLoadMoreButton(type, containerSelector) {
     `;
   } else {
     loadMoreDiv.innerHTML = `
-      <div style="color: var(--text-muted); font-size: 12px;">
+      <div style="color: var(--text-muted); font-size: 14px;">
         Показаны все записи (${state[type].length})
       </div>
     `;
@@ -198,70 +198,21 @@ async function loadMyPermissions() {
   }
 }
 
-function hasPermission(perm) {
-  if (!perm) return true;
-  if (state.isSuperadmin) return true;
-  return state.myPermissions && state.myPermissions.has(perm);
+function hasPermission() {
+  return true;
 }
 
-function canViewSection(pageKey) {
-  if (state.isSuperadmin) return true;
-  const map = {
-    dashboard: 'view_dashboard', users: 'view_users', subs: 'view_subs',
-    payments: 'view_payments', promos: 'view_promos', marketing: 'view_marketing',
-    referrals: 'view_referrals', analytics: 'view_analytics', broadcast: 'view_broadcast',
-    monitor: 'view_monitor', tickets: 'view_tickets', servers: 'view_servers',
-    settings: 'view_settings', finance: 'view_finance', roles: 'view_roles',
-    audit: 'superadmin', watchlist: 'superadmin', blocked: 'superadmin',
-  };
-  const perm = map[pageKey];
-  if (!perm) return true;
-  return hasPermission(perm);
+function canViewSection() {
+  return true;
 }
 
 // Скрытие nav-пунктов в зависимости от прав
-function applyNavVisibility() {
-  document.querySelectorAll('.nav-item[data-page]').forEach(el => {
-    const page = el.dataset.page;
-    if (canViewSection(page)) {
-      el.style.display = '';
-    } else {
-      el.style.display = 'none';  // мягкое скрытие, не удаляем — на случай если права обновятся
-    }
-  });
-}
+function applyNavVisibility() {}
 
 // Глобальный перехват кликов: кнопки с data-perm проверяются
-function installPermClickGuard() {
-  if (window._permGuardInstalled) return;
-  window._permGuardInstalled = true;
-  document.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-perm]');
-    if (!btn) return;
-    const perm = btn.dataset.perm;
-    if (hasPermission(perm)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.stopImmediatePropagation();
-    showNoPermModal(perm);
-  }, true);  // capture phase, чтобы перехватить раньше других обработчиков
-}
+function installPermClickGuard() {}
 
-function showNoPermModal(perm) {
-  // подставляем красивое название действия из state.sections
-  let actionLabel = perm || 'это действие доступно только суперадмину';
-  if (perm && state.sections) {
-    for (const sec of Object.values(state.sections)) {
-      if (sec.actions && sec.actions[perm]) { actionLabel = sec.actions[perm]; break; }
-      if (sec.view_perm === perm) { actionLabel = sec.title; break; }
-    }
-  }
-  const lbl = document.getElementById('noPermAction');
-  if (lbl) lbl.textContent = actionLabel;
-  const key = document.getElementById('noPermKey');
-  if (key) key.textContent = perm || '';
-  openModal('noPermModal');
-}
+function showNoPermModal() {}
 window.showNoPermModal = showNoPermModal;
 window.hasPermission = hasPermission;
 window.canViewSection = canViewSection;
@@ -382,27 +333,30 @@ const THEME_KEY = 'tuvpn_theme';
 function currentTheme() { return document.documentElement.getAttribute('data-theme') || 'dark'; }
 let _themeSwitchTimer = null;
 function applyTheme(theme) {
-  // Плавный переход цветов вместо мгновенной вспышки — временный класс добавляет
-  // transition на цветовые свойства только на время переключения (не висит
-  // постоянно на всех элементах, чтобы не мешать их собственным transition).
-  // На первой загрузке тема ставится отдельным инлайн-скриптом в <head> до
-  // первой отрисовки (без этого класса) — там transition не нужен и вреден (FOUC).
   const root = document.documentElement;
+  const commit = () => {
+    root.setAttribute('data-theme', theme);
+    try { localStorage.setItem(THEME_KEY, theme); } catch (e) {}
+    const metaColor = document.querySelector('meta[name="theme-color"]');
+    if (metaColor) metaColor.content = theme === 'light' ? '#f6f2ee' : '#181310';
+    redrawChartsForTheme();
+  };
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!reduce && document.startViewTransition) {
+    document.startViewTransition(commit);
+    return;
+  }
   root.classList.add('theme-switching');
   clearTimeout(_themeSwitchTimer);
-  _themeSwitchTimer = setTimeout(() => root.classList.remove('theme-switching'), 260);
-
-  root.setAttribute('data-theme', theme);
-  try { localStorage.setItem(THEME_KEY, theme); } catch (e) {}
-  const metaColor = $('meta[name="theme-color"]');
-  if (metaColor) metaColor.content = theme === 'light' ? '#f6f2ee' : '#181310';
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      commit();
+      _themeSwitchTimer = setTimeout(() => root.classList.remove('theme-switching'), 520);
+    });
+  });
 }
 function toggleTheme() {
   applyTheme(currentTheme() === 'light' ? 'dark' : 'light');
-  // Графики рисуются на canvas своими цветами/шрифтом (CSS-переменные туда не
-  // попадают), поэтому при смене темы их нужно перерисовать явно — иначе после
-  // переключения темы графики остаются раскрашены под старую.
-  redrawChartsForTheme();
 }
 
 // Разовое чтение CSS-переменной с document.documentElement (учитывает текущую
@@ -506,7 +460,159 @@ const avaColor = uid => {
 const avaHtml = u => `<div class="u-ava" style="background:${avaColor(u && (u.user_id || u.id))}">${avaInitial(u)}</div>`;
 
 const userById = id => state.users.find(u => Number(u.user_id) === Number(id));
+
+function findUsers(query, limit = 8) {
+  const q = String(query || '').trim().replace(/^@/, '').toLowerCase();
+  if (!q) return [];
+  const scored = [];
+  for (const u of state.users || []) {
+    const id = String(u.user_id);
+    const un = (u.username || '').toLowerCase();
+    const name = [u.first_name, u.last_name].filter(Boolean).join(' ').toLowerCase();
+    let score = 0;
+    if (id === q) score = 100;
+    else if (un && un === q) score = 90;
+    else if (id.startsWith(q)) score = 70;
+    else if (un.startsWith(q)) score = 60;
+    else if (name.startsWith(q)) score = 50;
+    else if (un.includes(q) || name.includes(q) || id.includes(q)) score = 30;
+    if (score) scored.push({ u, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit).map(x => x.u);
+}
+
+function resolveUserQuery(raw) {
+  const trimmed = String(raw || '').trim().replace(/^@/, '');
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const exact = (state.users || []).find(u => String(u.user_id) === trimmed);
+    return exact ? exact.user_id : Number(trimmed);
+  }
+  const hits = findUsers(trimmed, 8);
+  const exactUn = hits.find(u => (u.username || '').toLowerCase() === trimmed.toLowerCase());
+  if (exactUn) return exactUn.user_id;
+  if (hits.length === 1) return hits[0].user_id;
+  return null;
+}
+
+function userSuggestParts(u) {
+  const person = [u.first_name, u.last_name].filter(Boolean).join(' ');
+  const handle = u.username ? '@' + u.username : '';
+  const title = person || handle || ('id ' + u.user_id);
+  const meta = [person ? handle : '', String(u.user_id)].filter(Boolean).join(' · ');
+  return { title, meta };
+}
+
+function attachUserSuggest(input, opts = {}) {
+  if (!input || input.dataset.suggestBound) return;
+  input.dataset.suggestBound = '1';
+  input.removeAttribute('list');
+  input.setAttribute('autocomplete', 'off');
+  const box = document.createElement('div');
+  box.className = 'user-suggest';
+  box.hidden = true;
+  document.body.appendChild(box);
+  let items = [];
+  let active = -1;
+  let mute = false;
+
+  function close() { box.hidden = true; active = -1; }
+  function place() {
+    const r = input.getBoundingClientRect();
+    if (!r.width) { close(); return; }
+    const width = Math.min(440, Math.max(r.width, 300));
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+    box.style.width = width + 'px';
+    box.style.left = left + 'px';
+    const below = window.innerHeight - r.bottom;
+    if (below < 200 && r.top > below) {
+      box.style.top = 'auto';
+      box.style.bottom = (window.innerHeight - r.top + 6) + 'px';
+    } else {
+      box.style.bottom = 'auto';
+      box.style.top = (r.bottom + 6) + 'px';
+    }
+  }
+  function paint() {
+    box.querySelectorAll('.user-suggest-row').forEach((el, i) => el.classList.toggle('is-active', i === active));
+    const cur = box.querySelector('.user-suggest-row.is-active');
+    if (cur) cur.scrollIntoView({ block: 'nearest' });
+  }
+  function pick(u) {
+    mute = true;
+    if (opts.mode === 'multi') {
+      input.value = '';
+      if (opts.onPick) opts.onPick(u);
+    } else {
+      input.value = String(u.user_id);
+      input.dataset.pickedUid = String(u.user_id);
+      if (opts.onPick) opts.onPick(u);
+      if (opts.mode === 'filter') input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    mute = false;
+    close();
+  }
+  function render(q) {
+    items = findUsers(q, 8);
+    active = -1;
+    if (!String(q || '').trim()) { close(); return; }
+    place();
+    if (!items.length) {
+      box.hidden = false;
+      box.innerHTML = '<div class="user-suggest-empty">Никого не нашли</div>';
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = items.map((u, i) => {
+      const parts = userSuggestParts(u);
+      return `<button type="button" class="user-suggest-row" data-i="${i}">
+        <span class="u-ava" style="background:${avaColor(u.user_id)}">${avaInitial(u)}</span>
+        <span class="user-suggest-text">
+          <span class="user-suggest-name">${esc(parts.title)}</span>
+          <span class="user-suggest-sub">${esc(parts.meta)}</span>
+        </span>
+      </button>`;
+    }).join('');
+    box.querySelectorAll('.user-suggest-row').forEach(btn => {
+      btn.addEventListener('mousedown', e => {
+        e.preventDefault();
+        pick(items[Number(btn.dataset.i)]);
+      });
+    });
+  }
+  input.addEventListener('input', () => {
+    if (mute) return;
+    delete input.dataset.pickedUid;
+    render(input.value);
+  });
+  input.addEventListener('focus', () => { if (input.value.trim()) render(input.value); });
+  input.addEventListener('keydown', e => {
+    if (box.hidden) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); active = Math.min(items.length - 1, active + 1); paint(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (items.length) { active = Math.max(0, active - 1); paint(); } }
+    else if (e.key === 'Enter' && active >= 0 && items[active]) { e.preventDefault(); e.stopPropagation(); pick(items[active]); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+  });
+  document.addEventListener('mousedown', e => {
+    if (e.target === input || box.contains(e.target)) return;
+    close();
+  });
+  window.addEventListener('scroll', () => { if (!box.hidden) place(); }, true);
+  window.addEventListener('resize', () => { if (!box.hidden) place(); });
+}
+window.attachUserSuggest = attachUserSuggest;
+window.resolveUserQuery = resolveUserQuery;
+window.findUsers = findUsers;
 const activeSubFor = uid => state.subs.find(s => Number(s.user_id) === Number(uid) && s.status === 'active');
+
+function paneLoading(text) {
+  return `<div class="pane-loading" role="status"><div class="pane-loading-orb"></div><div class="pane-loading-label">${text || 'Загружаем'}</div></div>`;
+}
+function tableLoading(cols, text) {
+  return `<tr><td colspan="${cols}">${paneLoading(text)}</td></tr>`;
+}
+window.paneLoading = paneLoading;
 
 /* SVG icons */
 const ICONS = {
@@ -703,6 +809,20 @@ async function _safeJson(r) {
   } catch (e) {
     return { success: false, error: `Сервер ответил некорректно (HTTP ${r.status})` };
   }
+}
+
+async function sbGetAll(table, query = '') {
+  const pageSize = 1000;
+  const all = [];
+  let offset = 0;
+  while (offset < 20000) {
+    const joiner = query ? query + '&' : '';
+    const chunk = await sbGet(table, `${joiner}limit=${pageSize}&offset=${offset}`);
+    all.push(...chunk);
+    if (chunk.length < pageSize) break;
+    offset += pageSize;
+  }
+  return all;
 }
 
 async function sbGet(table, query = '') {
@@ -1022,39 +1142,29 @@ function showLogin() {
 }
 
 
-// ============================================================
-// РАЗДЕЛ: РОЛИ И ДОСТУПЫ (только суперадмин)
-// ============================================================
-
-
-
 /* ===================== DATA LOAD ===================== */
 async function loadAll() {
   // RBAC v2: грузим права + строим видимость nav + ставим click-guard
   try { await loadMyPermissions(); } catch(e) { console.warn('loadMyPermissions failed:', e); }
   try { applyNavVisibility(); } catch(e) {}
   try { installPermClickGuard(); } catch(e) {}
-  if (state.isSuperadmin) {
-    document.querySelectorAll('.superadmin-only').forEach(el => el.style.display = '');
-  }
-
   const loadingOv = $('#appLoadingOverlay');
   const loadingTxt = $('#appLoadingText');
   if (loadingTxt) loadingTxt.textContent = 'Загрузка данных...';
 
   try {
     const [users, subs, payments, promos, promoUses, refs, tickets, supportAdmins, campaigns, campaignClicks, userDevices] = await Promise.all([
-      sbGet('users', 'select=*&order=created_at.desc'),
-      sbGet('subscriptions', 'select=*&order=created_at.desc'),
-      sbGet('payments', 'select=*&order=created_at.desc'),
-      sbGet('promocodes', 'select=*&order=created_at.desc'),
-      sbGet('promocode_uses', 'select=*'),
-      sbGet('referrals', 'select=*'),
-      sbGet('support_tickets', 'select=*&order=created_at.desc'),
-      sbGet('support_admins', 'select=*'),
-      sbGet('campaigns', 'select=*&order=created_at.desc'),
-      sbGet('campaign_clicks', 'select=*&order=created_at.desc'),
-      sbGet('user_devices', 'select=*&is_active=eq.true'),
+      sbGetAll('users', 'select=*&order=created_at.desc'),
+      sbGetAll('subscriptions', 'select=*&order=created_at.desc'),
+      sbGetAll('payments', 'select=*&order=created_at.desc'),
+      sbGetAll('promocodes', 'select=*&order=created_at.desc'),
+      sbGetAll('promocode_uses', 'select=*'),
+      sbGetAll('referrals', 'select=*'),
+      sbGetAll('support_tickets', 'select=*&order=created_at.desc'),
+      sbGetAll('support_admins', 'select=*'),
+      sbGetAll('campaigns', 'select=*&order=created_at.desc'),
+      sbGetAll('campaign_clicks', 'select=*&order=created_at.desc'),
+      sbGetAll('user_devices', 'select=*&is_active=eq.true'),
     ]);
     Object.assign(state, { users, subs, payments, promos, promoUses, refs, tickets, supportAdmins, campaigns, campaignClicks, userDevices, loaded: true });
 
@@ -1078,7 +1188,7 @@ async function loadAll() {
     console.error(e);
     // П.18: при сбое показываем ошибку в overlay вместо просто toast
     if (loadingOv && loadingOv.style.display !== 'none') {
-      if (loadingTxt) loadingTxt.innerHTML = `<span style="color:var(--red);display:inline-flex;align-items:center;gap:5px">${ICONS.alertTriangle} Ошибка загрузки</span><br><span style="font-size:12px">${esc(e.message)}</span><br><button class="btn btn-primary btn-sm" style="margin-top:12px" onclick="loadAll()">Повторить</button>`;
+      if (loadingTxt) loadingTxt.innerHTML = `<span style="color:var(--red);display:inline-flex;align-items:center;gap:5px">${ICONS.alertTriangle} Ошибка загрузки</span><br><span style="font-size: 14px">${esc(e.message)}</span><br><button class="btn btn-primary btn-sm" style="margin-top:12px" onclick="loadAll()">Повторить</button>`;
     } else {
       toast('Ошибка загрузки данных: ' + e.message, 'error');
     }
@@ -1136,7 +1246,7 @@ async function refreshSection(page, opts = {}) {
     for (const table of cfg.tables) {
       const key = REFRESH_TABLE_STATE_KEY[table];
       const prevIds = new Set((state[key] || []).map(r => r.id ?? r.user_id));
-      const fresh = await sbGet(table, REFRESH_TABLE_QUERY[table]);
+      const fresh = await sbGetAll(table, REFRESH_TABLE_QUERY[table]);
       if (silent) {
         const added = fresh.filter(r => !prevIds.has(r.id ?? r.user_id));
         if (added.length && table === 'users') {
@@ -1225,7 +1335,6 @@ const PAGE_META = {
   logs:       { sec: 'Инфраструктура', title: 'Логи' },
   analytics:  { sec: 'Маркетинг', title: 'Аналитика' },
   finance:    { sec: 'Система', title: 'Финансы' },
-  roles:      { sec: 'Система', title: 'Роли и доступы' },
   audit:      { sec: 'Инструменты', title: 'Диагностика' },
   watchlist:  { sec: 'Инструменты', title: 'VIP-мониторинг' },
   blocked:    { sec: 'Инструменты', title: 'Блокировки бота' },
@@ -1248,7 +1357,6 @@ function renderPage(page) {
   if (page === 'logs') { loadLogs(); return; }
   if (page === 'analytics') { renderAnalytics(); return; }
   if (page === 'finance') { if (typeof renderFinancePage === 'function') renderFinancePage(); return; }
-  if (page === 'roles') { if (typeof renderRolesPage === 'function') renderRolesPage(); return; }
   if (page === 'audit') { /* audit_frontend.js handles this */ return; }
   if (page === 'watchlist') { /* audit_frontend.js handles this */ return; }
   const fns = {
@@ -1298,10 +1406,6 @@ function updateSidebarProfile() {
   const nameEl = $('#sidebarName');
   if (avatarEl) avatarEl.textContent = initial;
   if (nameEl) nameEl.textContent = name;
-  if (state.isSuperadmin) {
-    const subEl = $('#sidebarSub');
-    if (subEl) subEl.textContent = 'суперадмин';
-  }
 }
 
 async function fetchAlerts() {
@@ -1563,7 +1667,7 @@ function renderCmdList() {
 
 function cmdItemHtml(c, idx) {
   const ico = c.iconHtml ? c.iconHtml : `<span class="ico">${c.icon || ''}</span>`;
-  const sub = c.sub ? `<span class="muted" style="font-size:11px;margin-left:6px">${esc(c.sub)}</span>` : '';
+  const sub = c.sub ? `<span class="muted" style="font-size: 13px;margin-left:6px">${esc(c.sub)}</span>` : '';
   const kbd = c.kbd ? `<span class="kbd">${c.kbd}</span>` : '';
   return `<div class="cmd-item" data-idx="${idx}">${ico}<span class="label">${esc(c.label)}${sub}</span>${kbd}</div>`;
 }
@@ -1787,6 +1891,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Grant modal handlers
   $('#grantSubmit').addEventListener('click', grantSubscription);
+  attachUserSuggest($('#grantUid'), {
+    onPick(u) {
+      const hint = $('#grantUserHint');
+      if (hint) hint.textContent = `Найден: ${displayName(u)}`;
+    },
+  });
 
   // Пресеты устройств
   document.addEventListener('click', e => {
@@ -1879,20 +1989,44 @@ function renderDashboard() {
   // Open tickets
   const openTickets = state.tickets.filter(t => t.status === 'open' || t.status === 'in_progress').slice(0, 6);
 
+  if (typeof _pulseTimer !== 'undefined' && _pulseTimer) {
+    clearInterval(_pulseTimer);
+    _pulseTimer = null;
+  }
+
+  const startToday = new Date();
+  startToday.setHours(0, 0, 0, 0);
+  const payToday = succeeded.filter(p => new Date(p.paid_at || p.created_at) >= startToday);
+  const revToday = payToday.reduce((s, p) => s + Number(p.amount || 0), 0);
+  const usersToday = state.users.filter(u => new Date(u.created_at) >= startToday).length;
+  const openCount = state.tickets.filter(t => t.status === 'open' || t.status === 'in_progress').length;
+  const servers = state.servers.slice().sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+  const downCount = servers.filter(s => s.is_active && s.last_check_status === 'down').length;
+
+  const serverStrip = servers.map(s => {
+    const up = s.last_check_status === 'up';
+    const down = s.last_check_status === 'down';
+    const cls = up ? 'up' : down ? 'dn' : 'idle';
+    const label = up ? 'онлайн' : down ? 'недоступен' : 'не проверен';
+    return `<button type="button" class="dash-srv ${cls}" data-go="servers">
+      <span class="dash-srv-flag">${flagIcon(s.country_code, s.country_name)}</span>
+      <span class="dash-srv-name">${esc(s.country_name || s.code)}</span>
+      <span class="dash-srv-state">${label}</span>
+    </button>`;
+  }).join('') || '<span class="muted">Серверов нет</span>';
+
   $('#page-dashboard').innerHTML = `
     <div class="page-title">Дашборд</div>
-    <div class="page-sub">Общая картина по системе TuVPN</div>
+    <div class="page-sub">Серверы, деньги и то, что нужно сделать</div>
 
-    <div id="pulseBlock"></div>
-    <div id="todayStatsBlock"></div>
+    <div class="dash-servers">${serverStrip}</div>
 
     <div class="kpi-grid">
       <div class="kpi">
         <div class="kpi-head"><span class="kpi-label">Пользователи</span><span class="kpi-ico">${ICONS.activity}</span></div>
         <div class="kpi-value num">${num(state.users.length)}</div>
         <div class="kpi-foot">
-          <span class="kpi-delta ${usersDelta == null ? 'flat' : usersDelta >= 0 ? 'up' : 'dn'}">${usersDelta == null ? '+' + users30d : (usersDelta >= 0 ? '↑' : '↓') + ' ' + Math.abs(usersDelta) + '%'}</span>
-          <svg class="kpi-spark" id="sparkUsers"></svg>
+          <span class="kpi-delta ${usersDelta == null ? 'flat' : usersDelta >= 0 ? 'up' : 'dn'}">${usersToday ? '+' + usersToday + ' сегодня' : (usersDelta == null ? 'без новых за 30 дней' : (usersDelta >= 0 ? '↑' : '↓') + ' ' + Math.abs(usersDelta) + '% за 30 дней')}</span>
         </div>
       </div>
       <div class="kpi">
@@ -1900,15 +2034,13 @@ function renderDashboard() {
         <div class="kpi-value num">${num(activeSubs)}</div>
         <div class="kpi-foot">
           <span class="kpi-delta flat">${expiring.length} ${ruExpire(expiring.length)} за 3 дня</span>
-          <svg class="kpi-spark" id="sparkSubs"></svg>
         </div>
       </div>
       <div class="kpi">
         <div class="kpi-head"><span class="kpi-label">Доход за 30 дней</span><span class="kpi-ico">${ICONS.zap}</span></div>
         <div class="kpi-value num">${money(revenue30d)}</div>
         <div class="kpi-foot">
-          <span class="kpi-delta ${revenueDelta == null ? 'flat' : revenueDelta >= 0 ? 'up' : 'dn'}">${revenueDelta == null ? '—' : (revenueDelta >= 0 ? '↑' : '↓') + ' ' + Math.abs(revenueDelta) + '%'}</span>
-          <svg class="kpi-spark" id="sparkRev"></svg>
+          <span class="kpi-delta ${revenueDelta == null ? 'flat' : revenueDelta >= 0 ? 'up' : 'dn'}">${revenueDelta == null ? 'нет базы для сравнения' : (revenueDelta >= 0 ? '↑' : '↓') + ' ' + Math.abs(revenueDelta) + '% к прошлым 30 дням'}</span>
         </div>
       </div>
       <div class="kpi">
@@ -1916,8 +2048,18 @@ function renderDashboard() {
         <div class="kpi-value num">${num(receiptPending)}</div>
         <div class="kpi-foot">
           <span class="kpi-delta ${receiptPending > 0 ? 'dn' : 'flat'}">${receiptPending > 0 ? 'в Мой Налог' : 'всё оформлено'}</span>
-          <svg class="kpi-spark" id="sparkPay"></svg>
         </div>
+      </div>
+    </div>
+
+    <div class="today-row">
+      <div class="today-label">Сегодня</div>
+      <div class="today-kpi">
+        <div class="today-cell"><div class="today-val">${money(revToday)}</div><div class="today-sub">выручка</div></div>
+        <div class="today-cell"><div class="today-val">${payToday.length}</div><div class="today-sub">${ruPlural(payToday.length, 'платёж', 'платежа', 'платежей')}</div></div>
+        <div class="today-cell"><div class="today-val">${usersToday}</div><div class="today-sub">${ruPlural(usersToday, 'новый пользователь', 'новых пользователя', 'новых пользователей')}</div></div>
+        <button type="button" class="today-cell ${openCount ? 'today-cell-warn' : ''}" data-go="tickets"><div class="today-val">${openCount}</div><div class="today-sub">${ruPlural(openCount, 'открытый тикет', 'открытых тикета', 'открытых тикетов')}</div></button>
+        <button type="button" class="today-cell ${downCount ? 'today-cell-err' : ''}" data-go="servers"><div class="today-val">${downCount}</div><div class="today-sub">${ruPlural(downCount, 'сервер offline', 'сервера offline', 'серверов offline')}</div></button>
       </div>
     </div>
 
@@ -1963,87 +2105,23 @@ function renderDashboard() {
         </div>
       </div>
     </div>
-
-    <div class="grid-1-1">
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title">Последние платежи</div>
-          <button class="btn btn-ghost btn-sm" id="goPayments">Все →</button>
-        </div>
-        <div class="card-pad" style="padding:8px 8px">
-          <div class="lst">
-            ${!recent.length ? `<div class="empty"><span class="emoji">${ICONS.wallet}</span><div class="title">Платежей пока нет</div></div>`
-              : recent.map(p => {
-                const u = userById(p.user_id);
-                const cls = p.status === 'succeeded' ? 'green' : p.status === 'pending' ? 'yellow' : 'red';
-                const ico = p.status === 'succeeded' ? ICONS.check : p.status === 'pending' ? ICONS.clock : ICONS.xCircle;
-                return `<div class="lst-row" data-uid="${p.user_id}">
-                  <div class="lst-ico ${cls}">${ico}</div>
-                  <div class="lst-main">
-                    <div class="lst-title">${esc(displayName(u))} · ${p.months || '?'} мес / ${p.devices || '?'} уст</div>
-                    <div class="lst-sub">${fmtTimeAgo(p.created_at)} · ${esc(p.email || '—')}</div>
-                  </div>
-                  <div class="lst-end">${money(p.amount)}</div>
-                </div>`;
-              }).join('')}
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title">Открытые тикеты</div>
-          <button class="btn btn-ghost btn-sm" id="goTickets">Все →</button>
-        </div>
-        <div class="card-pad" style="padding:8px 8px">
-          <div class="lst">
-            ${!openTickets.length ? `<div class="empty"><span class="emoji">${ICONS.check}</span><div class="title">Открытых тикетов нет</div></div>`
-              : openTickets.map(t => {
-                const u = { user_id: t.user_id, username: t.username, first_name: t.first_name };
-                const cls = t.status === 'open' ? 'yellow' : 'blue';
-                return `<div class="lst-row" data-uid="${t.user_id}">
-                  <div class="lst-ico ${cls}">${ICONS.messageCircle}</div>
-                  <div class="lst-main">
-                    <div class="lst-title">${esc(displayName(u))} · #${t.id}</div>
-                    <div class="lst-sub">${esc((t.subject || '').slice(0, 50))}</div>
-                  </div>
-                  <div class="lst-end"><span class="tag tag-${cls}">${t.status === 'open' ? 'open' : 'work'}</span></div>
-                </div>`;
-              }).join('')}
-          </div>
-        </div>
-      </div>
-    </div>
   `;
 
-  // Sparklines
-  sparkline($('#sparkUsers'), sparkUsers, '#4fc4cf');
-  sparkline($('#sparkSubs'), sparkSubs, '#4ade80');
-  sparkline($('#sparkRev'), sparkRev, '#c084fc');
-  sparkline($('#sparkPay'), sparkPay, '#facc15');
-
-  // Chart
   renderMainChart('revenue');
 
-  // Event bindings
   $$('#page-dashboard .seg button').forEach(b => b.addEventListener('click', () => {
     $$('#page-dashboard .seg button').forEach(x => x.classList.remove('on'));
     b.classList.add('on');
     renderMainChart(b.dataset.chart);
   }));
   $$('#page-dashboard .lst-row[data-uid]').forEach(r => r.addEventListener('click', () => openUserSheet(r.dataset.uid)));
-  $('#goPayments').addEventListener('click', () => goPage('payments'));
-  $('#goTickets').addEventListener('click', () => goPage('tickets'));
-
-  // Live-пульс + сегодняшняя статистика
-  renderDashboardPulse();
-  renderTodayStats();
+  $$('#page-dashboard [data-go]').forEach(el => el.addEventListener('click', () => goPage(el.dataset.go)));
 }
 
 async function renderTodayStats() {
   const host = $('#todayStatsBlock');
   if (!host) return;
-  host.innerHTML = '<div class="today-row today-row-loading"><span class="muted" style="font-size:12px">Загрузка статистики дня...</span></div>';
+  host.innerHTML = '<div class="today-row today-row-loading"><span class="muted" style="font-size: 14px">Загрузка статистики дня...</span></div>';
   try {
     const d = await proxy('/admin-api/analytics/today');
     if (!d.success) { host.innerHTML = ''; return; }
@@ -2084,7 +2162,7 @@ async function renderTodayStats() {
           </div>
           <div class="today-cell ${d.servers_offline > 0 ? 'today-cell-err' : ''}">
             <div class="today-val">${d.servers_offline || 0}</div>
-            <div class="today-sub">серверов offline</div>
+            <div class="today-sub">${ruPlural(d.servers_offline || 0, 'сервер', 'сервера', 'серверов')} offline</div>
           </div>
         </div>
       </div>`;
@@ -2203,13 +2281,14 @@ function renderUsers() {
             <th>Пользователь</th><th>Telegram ID</th><th>Подписка</th><th>Истекает</th>
             <th>Уст.</th><th>Бонус</th><th>Регистрация</th><th class="text-r"></th>
           </tr></thead>
-          <tbody id="usersTbody"><tr><td colspan="8"><div class="empty"><div class="title">Загрузка...</div></div></td></tr></tbody>
+          <tbody id="usersTbody">${tableLoading(8, 'Загружаем пользователей')}</tbody>
         </table>
       </div>
       <div class="tbl-pagination" id="usersPagination"></div>
     </div>
   `;
   $('#usersSearch').addEventListener('input', debounce(() => { state.usersPage = 0; renderUsersTable(); }, 350));
+  attachUserSuggest($('#usersSearch'), { mode: 'filter' });
   $('#usersFilter').addEventListener('change', () => { state.usersPage = 0; renderUsersTable(); });
   $('#usersCampaignFilter').addEventListener('change', () => { state.usersPage = 0; renderUsersTable(); });
   renderUsersTable();
@@ -2231,6 +2310,8 @@ async function renderUsersTable() {
   const page = state.usersPage || 0;
 
   const mySeq = ++_usersReqSeq;
+  const usersBody = $('#usersTbody');
+  if (usersBody) usersBody.innerHTML = tableLoading(8, 'Загружаем пользователей');
   const qs = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE), filter, campaign: campFilter });
   if (search) qs.set('search', search);
   const resp = await proxy('/admin-api/users_list?' + qs.toString());
@@ -2333,8 +2414,8 @@ function openUserSheet(uid) {
         <div class="info"><span class="info-k">Тариф</span><span class="info-v">${sub.devices} уст.</span></div>
         <div class="info"><span class="info-k">Старт</span><span class="info-v">${fmtDateTime(sub.started_at)}</span></div>
         <div class="info"><span class="info-k">Истекает</span><span class="info-v">${fmtDateTime(sub.expires_at)} <span class="muted">(${ruDays(daysLeft(sub.expires_at))})</span></span></div>
-        <div class="info"><span class="info-k">Ссылка</span><a class="info-v info-link mono" style="font-size:11px" href="${esc(sub.sub_url || '#')}" target="_blank" rel="noopener">…${esc((sub.sub_url || '').slice(-32))}</a></div>
-      ` : '<div class="empty" style="padding:18px 0"><div class="title" style="font-size:13px">Активной подписки нет</div></div>'}
+        <div class="info"><span class="info-k">Ссылка</span><a class="info-v info-link mono" style="font-size: 13px" href="${esc(sub.sub_url || '#')}" target="_blank" rel="noopener">…${esc((sub.sub_url || '').slice(-32))}</a></div>
+      ` : '<div class="empty" style="padding:18px 0"><div class="title" style="font-size: 15px">Активной подписки нет</div></div>'}
       <div class="flex gap-2 mt-3">
         <button class="btn btn-success btn-sm" id="sheetGrant">${ICONS.calendar} Выдать/продлить</button>
         <button class="btn btn-ghost btn-sm" id="sheetBonus">${ICONS.gift} Бонусные дни</button>
@@ -2346,7 +2427,7 @@ function openUserSheet(uid) {
       <div class="sh-sec-title">Рефералы</div>
       <div class="info"><span class="info-k">Кто пригласил</span><span class="info-v">${referrer ? esc(displayName(referrer)) : '—'}</span></div>
       <div class="info"><span class="info-k">Привёл</span><span class="info-v num">${broughtIn.length} (оплатили: ${broughtPaid})</span></div>
-      <div class="info"><span class="info-k">Реф.ссылка</span><a class="info-v info-link mono" style="font-size:11px" href="https://t.me/MaxArtVPN_bot?start=${uid}" target="_blank" rel="noopener">t.me/MaxArtVPN_bot?start=${uid}</a></div>
+      <div class="info"><span class="info-k">Реф.ссылка</span><a class="info-v info-link mono" style="font-size: 13px" href="https://t.me/MaxArtVPN_bot?start=${uid}" target="_blank" rel="noopener">t.me/MaxArtVPN_bot?start=${uid}</a></div>
     </div>
 
     ${userPays.length ? `
@@ -2444,13 +2525,14 @@ function renderSubs() {
             <th>Пользователь</th><th>Тариф</th><th>Старт</th><th>Истекает</th>
             <th>Осталось</th><th>Статус</th><th class="text-r"></th>
           </tr></thead>
-          <tbody id="subsTbody"></tbody>
+          <tbody id="subsTbody">${tableLoading(7, 'Загружаем подписки')}</tbody>
         </table>
       </div>
       <div class="tbl-pagination" id="subsPagination"></div>
     </div>
   `;
   $('#subsSearch').addEventListener('input', debounce(() => { state.subsPage = 0; renderSubsTable(); }, 350));
+  attachUserSuggest($('#subsSearch'), { mode: 'filter' });
   $('#subsFilter').addEventListener('change', () => { state.subsPage = 0; renderSubsTable(); });
   $('#subsDevFilter').addEventListener('change', () => { state.subsPage = 0; renderSubsTable(); });
   $('#subsExtraFilter').addEventListener('change', () => { state.subsPage = 0; renderSubsTable(); });
@@ -2468,6 +2550,8 @@ async function renderSubsTable() {
   const page = state.subsPage || 0;
 
   const mySeq = ++_subsReqSeq;
+  const subsBody = $('#subsTbody');
+  if (subsBody) subsBody.innerHTML = tableLoading(7, 'Загружаем подписки');
   const qs = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE), filter: f, devices: dev, extra });
   if (search) qs.set('search', search);
   const resp = await proxy('/admin-api/subs_list?' + qs.toString());
@@ -2549,7 +2633,7 @@ function renderPayments() {
     <div class="toolbar">
       <div class="search">
         <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
-        <input id="paymentsSearch" placeholder="Email, ID платежа..." />
+        <input id="paymentsSearch" placeholder="Имя, @username, email или ID..." />
       </div>
       <select class="filter" id="paymentsFilter">
         <option value="all">Все статусы</option>
@@ -2578,13 +2662,14 @@ function renderPayments() {
             <th>Дата</th><th>Пользователь</th><th>Сумма</th><th>Тариф</th><th>Email</th>
             <th>Промо</th><th>Статус</th><th>Чек</th><th class="text-r"></th>
           </tr></thead>
-          <tbody id="paymentsTbody"></tbody>
+          <tbody id="paymentsTbody">${tableLoading(9, 'Загружаем платежи')}</tbody>
         </table>
       </div>
       <div class="tbl-pagination" id="paymentsPagination"></div>
     </div>
   `;
   $('#paymentsSearch').addEventListener('input', debounce(() => { state.paymentsPage = 0; renderPaymentsTable(); }, 350));
+  attachUserSuggest($('#paymentsSearch'), { mode: 'filter' });
   $('#paymentsFilter').addEventListener('change', () => { state.paymentsPage = 0; renderPaymentsTable(); });
   $('#paymentsReceiptFilter').addEventListener('change', () => { state.paymentsPage = 0; renderPaymentsTable(); });
   $('#exportCsvBtn').addEventListener('click', exportPaymentsCsv);
@@ -2637,6 +2722,8 @@ async function renderPaymentsTable() {
   const page = state.paymentsPage || 0;
 
   const mySeq = ++_paymentsReqSeq;
+  const paysBody = $('#paymentsTbody');
+  if (paysBody) paysBody.innerHTML = tableLoading(8, 'Загружаем платежи');
   const qs = new URLSearchParams({ page: String(page), limit: String(PAGE_SIZE), filter: f, receipt_filter: rf });
   if (search) qs.set('search', search);
   const resp = await proxy('/admin-api/payments_list?' + qs.toString());
@@ -2773,7 +2860,7 @@ function renderPromosTable() {
     const usedPct = p.max_uses == null ? 0 : Math.min(100, (p.uses_count || 0) / p.max_uses * 100);
     const valDisplay = p.type === 'percent' ? `−${p.value}%` : `+${ruDays(p.value)}`;
     return `<tr data-pid="${p.id}">
-      <td><span class="mono" style="font-size:13px;font-weight:600;color:var(--accent-2);letter-spacing:.05em">${esc(p.code)}</span>${p.description ? `<div class="muted" style="font-size:11px;margin-top:2px">${esc(p.description)}</div>` : ''}</td>
+      <td><span class="mono" style="font-size: 15px;font-weight:600;color:var(--accent-2);letter-spacing:.05em">${esc(p.code)}</span>${p.description ? `<div class="muted" style="font-size: 13px;margin-top:2px">${esc(p.description)}</div>` : ''}</td>
       <td>${p.type === 'percent' ? '<span class="tag tag-blue">скидка %</span>' : '<span class="tag tag-purple">бонус дней</span>'}</td>
       <td><span class="num" style="font-weight:700">${valDisplay}</span></td>
       <td><span class="num">${p.uses_count || 0}</span> / <span class="num muted">${max}</span>${p.max_uses != null ? `<div class="progress mt-2"><i style="width:${usedPct}%"></i></div>` : ''}</td>
@@ -2960,6 +3047,13 @@ function renderReferrals() {
       <div class="kpi"><div class="kpi-head"><span class="kpi-label">Дней начислено</span></div><div class="kpi-value num">${num(totalDays)}</div><div class="kpi-foot"><span class="kpi-delta flat">бонусом и тем и тем</span></div></div>
     </div>
 
+    <div class="toolbar">
+      <div class="search">
+        <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
+        <input id="refsSearch" placeholder="Имя, @username или Telegram ID..." />
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-head">
         <div class="card-title">Топ рефереров</div>
@@ -2974,12 +3068,25 @@ function renderReferrals() {
     </div>
   `;
 
+  $('#refsSearch').addEventListener('input', () => renderRefRows(list));
+  attachUserSuggest($('#refsSearch'), { mode: 'filter' });
+  renderRefRows(list);
+}
+
+function renderRefRows(list) {
+  const q = ($('#refsSearch') && $('#refsSearch').value || '').trim();
+  const shown = q ? list.filter(r => {
+    const u = r.user || {};
+    return findUsers(q, 1000).some(x => Number(x.user_id) === Number(u.user_id))
+      || String(u.user_id).includes(q.replace(/^@/, ''));
+  }) : list;
   const tbody = $('#refTbody');
-  if (!list.length) {
+  if (!tbody) return;
+  if (!shown.length) {
     tbody.innerHTML = `<tr><td colspan="5"><div class="empty"><span class="emoji">${ICONS.users}</span><div class="title">Рефералов пока нет</div></div></td></tr>`;
     return;
   }
-  tbody.innerHTML = list.slice(0, 30).map((r, i) => {
+  tbody.innerHTML = shown.slice(0, 50).map((r, i) => {
     const conv = r.referred ? Math.round(r.paid / r.referred * 100) : 0;
     const medalColor = i === 0 ? 'var(--yellow)' : i === 1 ? 'var(--fg-2)' : i === 2 ? 'var(--orange)' : 'var(--fg-3)';
     return `<tr class="clickable" data-uid="${r.user.user_id}">
@@ -3002,6 +3109,10 @@ function renderTickets() {
     <div class="page-sub">Обращения пользователей</div>
 
     <div class="toolbar">
+      <div class="search">
+        <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
+        <input id="ticketsSearch" placeholder="Имя, @username или Telegram ID..." />
+      </div>
       <select class="filter" id="ticketsFilter">
         <option value="active">Открытые и в работе</option>
         <option value="open">Только открытые</option>
@@ -3024,12 +3135,23 @@ function renderTickets() {
     </div>
   `;
   $('#ticketsFilter').addEventListener('change', renderTicketsTable);
+  $('#ticketsSearch').addEventListener('input', renderTicketsTable);
+  attachUserSuggest($('#ticketsSearch'), { mode: 'filter' });
   renderTicketsTable();
 }
 
 function renderTicketsTable() {
-  const f = $('#ticketsFilter').value;
+  const f = ($('#ticketsFilter') && $('#ticketsFilter').value) || 'active';
+  const q = ($('#ticketsSearch') && $('#ticketsSearch').value || '').trim().replace(/^@/, '').toLowerCase();
   let list = state.tickets.slice();
+  if (q) {
+    list = list.filter(t => {
+      const u = userById(t.user_id) || t;
+      const name = [u.first_name, t.first_name, u.last_name, t.last_name].filter(Boolean).join(' ').toLowerCase();
+      const un = (u.username || t.username || '').toLowerCase();
+      return String(t.user_id).includes(q) || un.includes(q) || name.includes(q) || (t.subject || '').toLowerCase().includes(q);
+    });
+  }
   if (f === 'active') list = list.filter(t => t.status === 'open' || t.status === 'in_progress');
   else if (f !== 'all') list = list.filter(t => t.status === f);
 
@@ -3518,7 +3640,7 @@ function renderSettings() {
           <tbody>${tariffRows}</tbody>
         </table>
       </div>
-      <div style="padding:8px 18px 12px; font-size:12px; color:var(--fg-3)">Цены в ₽. Telegram Stars: отдельный прайс. Для изменения цен — правка <code>PRICES</code> в bot.py.</div>
+      <div style="padding:8px 18px 12px; font-size: 14px; color:var(--fg-3)">Цены в ₽. Telegram Stars: отдельный прайс. Для изменения цен — правка <code>PRICES</code> в bot.py.</div>
     </div>
 
     <div class="grid-1-1">
@@ -3559,8 +3681,8 @@ function quickGrant(uid) {
 }
 
 async function grantSubscription() {
-  const uid = parseInt($('#grantUid').value);
-  if (!uid) { toast('Введите Telegram ID', 'error'); return; }
+  const uid = resolveUserQuery($('#grantUid').value);
+  if (!uid) { toast('Не нашёл пользователя. Выбери его из списка или введи точный ID.', 'error'); return; }
   const changeDevices = $('#grantDevicesEnable').checked;
   const changeDays = $('#grantDaysEnable').checked;
   if (changeDevices) {
@@ -3635,7 +3757,7 @@ async function grantBonusDays() {
     if (sub && daysLeft(sub.expires_at) > 0) {
       const r = await proxy('/admin-api/grant', {
         method: 'POST',
-        body: JSON.stringify({ user_id: uid, devices: sub.devices, days }),
+        body: JSON.stringify({ user_id: uid, set_devices: sub.devices, extend_days: days }),
       });
       if (!r.success) throw new Error(r.error || 'unknown');
       toast(`Подписка продлена на ${ruDays(days)}`);
@@ -3775,7 +3897,7 @@ function renderMarketing() {
                   <div class="status-dot organic"></div>
                   <div>
                     <div style="font-weight:600">Прямой трафик</div>
-                    <div class="text-muted" style="font-size:12px">Органические пользователи</div>
+                    <div class="text-muted" style="font-size: 14px">Органические пользователи</div>
                   </div>
                 </div>
               </td>
@@ -3797,12 +3919,12 @@ function renderMarketing() {
                     <div class="status-dot ${campaign.is_active ? 'active' : 'inactive'}"></div>
                     <div>
                       <div style="font-weight:600">${esc(campaign.name)}</div>
-                      <div class="text-muted mono" style="font-size:11px">${campaign.code}</div>
+                      <div class="text-muted mono" style="font-size: 13px">${campaign.code}</div>
                     </div>
                   </div>
                 </td>
                 <td data-label="Источник"><span class="pill pill-${campaign.source || 'other'}">${getSourceIcon(campaign.source)} ${getSourceLabel(campaign.source)}</span></td>
-                <td data-label="Создана"><span class="muted" style="font-size:12px">${createdAt}</span></td>
+                <td data-label="Создана"><span class="muted" style="font-size: 14px">${createdAt}</span></td>
                 <td data-label="Расходы ₽" style="text-align:right">${campaign.cost > 0 ? num(campaign.cost) : '—'}</td>
                 <td data-label="Клики" style="text-align:right">${campaign.clicks || '—'}</td>
                 <td data-label="Рег-ции" style="text-align:right">${campaign.registrations || '—'}</td>
@@ -4024,7 +4146,7 @@ async function showCampaignDetails(campaignCode) {
       const name = displayName(u || { user_id: uid });
       const modelsLine = models.map(m => `<span class="pill pill-muted" style="margin:2px 4px 2px 0;display:inline-block">${esc(m)}</span>`).join('');
       return `<div style="padding:8px 0;border-bottom:1px solid var(--border-hi)">
-        <div style="font-weight:600;margin-bottom:4px">${esc(name)} <span class="text-muted mono" style="font-size:11px">(${models.length})</span></div>
+        <div style="font-weight:600;margin-bottom:4px">${esc(name)} <span class="text-muted mono" style="font-size: 13px">(${models.length})</span></div>
         <div>${modelsLine}</div>
       </div>`;
     }).join('');
@@ -4036,7 +4158,7 @@ async function showCampaignDetails(campaignCode) {
       <div style="width:130px;color:var(--fg-2)">${label}</div>
       <div style="flex:1;background:var(--bg-3);border-radius:6px;overflow:hidden;height:22px;position:relative">
         <div style="width:${base>0?pct(val,base):0}%;background:${color};height:100%;min-width:2px"></div>
-        <div style="position:absolute;top:0;left:8px;line-height:22px;font-size:12px;font-weight:600">${val}${base>0?' ('+pct(val,base)+'%)':''}</div>
+        <div style="position:absolute;top:0;left:8px;line-height:22px;font-size: 14px;font-weight:600">${val}${base>0?' ('+pct(val,base)+'%)':''}</div>
       </div>
     </div>`;
 
@@ -4193,6 +4315,7 @@ async function loadLogs() {
   const wrap = $('#logTableWrap');
   if (!wrap) return;
   bindLogFilters();
+  wrap.innerHTML = paneLoading('Загружаем журнал');
   try {
     let qs = `category=${logState.category}&level=${logState.level}`;
     if (logState.search) qs += `&search=${encodeURIComponent(logState.search)}`;
@@ -4248,7 +4371,7 @@ async function renderBroadcast() {
       <span class="toolbar-grow"></span>
       <button class="btn btn-ghost btn-sm" id="bcHistRefresh">Обновить историю</button>
     </div>
-    <div id="bcHistWrap"><div class="empty-state">Загрузка истории...</div></div>
+    <div id="bcHistWrap">${paneLoading('Загружаем историю рассылок')}</div>
   `;
   $('#bcNewBtn').addEventListener('click', openBroadcastModal);
   $('#bcHistRefresh').addEventListener('click', loadBroadcasts);
@@ -4354,7 +4477,7 @@ async function renderMonitor() {
       </label>
       <button class="btn btn-ghost btn-sm" id="monRefresh">Обновить</button>
     </div>
-    <div id="monCards" class="mon-cards-grid"><div class="empty-state">Загрузка...</div></div>
+    <div id="monCards" class="mon-cards-grid">${paneLoading('Загружаем мониторинг')}</div>
     <div class="card" style="margin-top:20px;padding:18px 20px 12px">
       <div class="card-head" style="margin-bottom:8px"><div class="card-title">Графики за период</div><div class="card-sub">Пунктир — разные серверы</div></div>
       <div class="mon-charts">
@@ -4381,7 +4504,7 @@ async function renderMonitor() {
         <div class="card-title">Инциденты</div>
         <div class="card-sub">Непрерывные периоды недоступности VPN, склеенные из истории проверок</div>
       </div>
-      <div id="monIncidents"><div class="empty-state">Загрузка...</div></div>
+      <div id="monIncidents">${paneLoading('Загружаем инциденты')}</div>
     </div>
   `;
   // загрузить текущий интервал
@@ -4783,16 +4906,16 @@ async function renderAnalytics() {
             <option value="custom">Свой период...</option>
           </select>
           <div id="funnelDateRange" style="display:none;gap:4px;align-items:center;display:none">
-            <input type="date" class="input" id="funnelFrom" style="padding:4px 8px;font-size:12px;width:130px">
-            <span style="color:var(--fg-3);font-size:12px">—</span>
-            <input type="date" class="input" id="funnelTo" style="padding:4px 8px;font-size:12px;width:130px">
+            <input type="date" class="input" id="funnelFrom" style="padding:4px 8px;font-size: 14px;width:130px">
+            <span style="color:var(--fg-3);font-size: 14px">—</span>
+            <input type="date" class="input" id="funnelTo" style="padding:4px 8px;font-size: 14px;width:130px">
             <button class="btn btn-primary btn-sm" id="funnelApply">ОК</button>
           </div>
           <select class="filter" id="funnelCampaign"><option value="all">Все источники</option></select>
         </div>
       </div>
       <div class="card-pad">
-        <div id="funnelBars" class="funnel-bars"><div class="empty"><div class="title">Загрузка...</div></div></div>
+        <div id="funnelBars" class="funnel-bars">${paneLoading('Считаем воронку')}</div>
       </div>
     </div>
 
@@ -4813,7 +4936,7 @@ async function renderAnalytics() {
         <div class="card-sub" id="calSummary">—</div>
       </div>
       <div class="card-pad">
-        <div id="renewalCalendar" class="renewal-cal"><div class="empty"><div class="title">Загрузка...</div></div></div>
+        <div id="renewalCalendar" class="renewal-cal">${paneLoading('Собираем календарь')}</div>
       </div>
     </div>
   `;
@@ -5053,7 +5176,7 @@ async function openTicketChat(ticketId) {
   $('#ticketChatStatus').innerHTML = '<span class="tag tag-gray">загрузка...</span>';
   $('#ticketChatUser').textContent = '—';
   $('#ticketChatMeta').textContent = '—';
-  $('#ticketChatMsgs').innerHTML = '<div class="empty"><div class="title">Загрузка...</div></div>';
+  $('#ticketChatMsgs').innerHTML = paneLoading('Открываем тикет');
   $('#ticketChatActions').innerHTML = '';
   $('#ticketChatInput').value = '';
   openModal('ticketChatModal');
@@ -5179,7 +5302,11 @@ async function sendTicketReply() {
   btn.disabled = true;
   try {
     const r = await proxy(`/admin-api/tickets/${id}/reply`, { method: 'POST', body: JSON.stringify({ text }) });
-    if (r.success) { inp.value = ''; await pollTicketMessages(id); }
+    if (r.success) {
+      inp.value = '';
+      if (r.delivered === false) toast('Сохранено в тикете, Telegram пользователю не доставил', 'error');
+      await pollTicketMessages(id);
+    }
     else toast('Не отправлено: ' + (r.error || '?'), 'error');
   } catch (e) { toast('Ошибка сети', 'error'); }
   finally { btn.disabled = false; inp.focus(); }
@@ -5306,9 +5433,15 @@ function bcBindModal() {
   const search = $('#bcUserSearch');
   if (search && !search.dataset.bound) {
     search.dataset.bound = '1';
-    let dt;
-    search.addEventListener('input', () => { clearTimeout(dt); dt = setTimeout(() => bcRenderUserList(search.value.trim()), 200); });
-    bcRenderUserList('');
+    const oldList = $('#bcUserList');
+    if (oldList) oldList.hidden = true;
+    attachUserSuggest(search, {
+      mode: 'multi',
+      onPick(u) {
+        if (!bcState.customIds.includes(u.user_id)) bcState.customIds.push(u.user_id);
+        bcRenderSelectedList();
+      },
+    });
   }
   const tpl = $('#bcTemplate');
   if (tpl && !tpl.dataset.bound) {
@@ -5361,7 +5494,7 @@ window.bcRenderUserList = bcRenderUserListNew;
 function bcRenderSelectedList() {
   const cnt = $('#bcSelectedCount'); if (cnt) cnt.textContent = bcState.customIds.length;
   const host = $('#bcSelectedList'); if (!host) return;
-  if (!bcState.customIds.length) { host.innerHTML = '<div class="muted" style="font-size:12px">Никого не выбрано</div>'; return; }
+  if (!bcState.customIds.length) { host.innerHTML = '<div class="muted" style="font-size: 14px">Никого не выбрано</div>'; return; }
   host.innerHTML = bcState.customIds.map(uid => {
     const u = (state.users || []).find(x => x.user_id === uid) || {};
     const name = [u.first_name, u.last_name].filter(Boolean).join(' ') || ('id:' + uid);
@@ -5399,7 +5532,15 @@ async function bcPreview() {
       })
     });
     if (!r.success) { toast('Ошибка: ' + (r.error || '?'), 'error'); return; }
-    const audLabels = { all: 'Все', active: 'С подпиской', inactive: 'Без подписки', utm_no_device: 'UTM без устройства', expired_unpaid_14d: 'Истекли 14д', custom_list: `Выбранные (${bcState.customIds.length})` };
+    const audLabels = {
+      all: 'Все', active: 'С подпиской', inactive: 'Без подписки',
+      utm_no_device: 'Рекл. трафик · не подключились',
+      utm_never_paid: 'Рекл. трафик · ни разу не платили',
+      utm_expired: 'Рекл. трафик · подписка истекла',
+      expires_6h: 'Истекают через 6 часов',
+      expired_unpaid_14d: 'Истекли · не платили 14д',
+      custom_list: `Выбранные (${bcState.customIds.length})`,
+    };
     const _set = (sel, val) => { const el = $(sel); if (el) el.textContent = val; };
     _set('#bcPreviewAud', audLabels[bcState.audience] || bcState.audience);
     _set('#bcPreviewCount', r.count || 0);
@@ -5646,261 +5787,6 @@ async function confirmDeletePlanned(id) {
   else toast('Ошибка', 'error');
 }
 
-
-// =========================================================
-// ROLES & ADMINS — только для суперадмина
-// =========================================================
-
-async function renderRolesPage() {
-  const host = $('#page-roles');
-  if (!host) return;
-  if (!state.isSuperadmin) {
-    host.innerHTML = `<div class="empty"><span class="emoji">${ICONS.ban}</span><div class="title">Только для суперадмина</div></div>`;
-    return;
-  }
-
-  let roles = [], admins = [];
-  try {
-    const [r1, r2] = await Promise.all([
-      fetch('/admin-api/roles', { credentials: 'include' }).then(r => r.json()),
-      fetch('/admin-api/admin-users', { credentials: 'include' }).then(r => r.json()),
-    ]);
-    roles = Array.isArray(r1) ? r1 : (r1.roles || []);
-    admins = Array.isArray(r2) ? r2 : (r2.admins || []);
-  } catch (e) {
-    host.innerHTML = '<div class="empty"><div class="title">Ошибка загрузки</div><div class="sub">' + esc(e.message || '') + '</div></div>';
-    return;
-  }
-  state.roles = roles;
-  state.admins = admins;
-
-  // имя суперадмина — из state.me.name или из users
-  let superName = state.me && state.me.name;
-  if (!superName) {
-    const u = (state.users || []).find(x => x.user_id === (state.me && state.me.user_id));
-    if (u) superName = [u.first_name, u.last_name].filter(Boolean).join(' ') || u.username;
-  }
-  if (!superName) superName = 'ты';
-
-  host.innerHTML = `
-    <div class="page-title">Роли и доступы</div>
-    <div class="page-sub">Управление правами админов</div>
-
-    <div class="kpi-grid">
-      <div class="kpi"><div class="kpi-head"><span class="kpi-label">Ролей</span></div><div class="kpi-value num">${roles.length}</div></div>
-      <div class="kpi"><div class="kpi-head"><span class="kpi-label">Админов</span></div><div class="kpi-value num">${admins.filter(a => a.is_active).length}</div></div>
-      <div class="kpi"><div class="kpi-head"><span class="kpi-label">Всего прав</span></div><div class="kpi-value num">${(state.allPermissions || []).length}</div></div>
-      <div class="kpi"><div class="kpi-head"><span class="kpi-label">Суперадмин</span></div><div class="kpi-value num" style="color:var(--accent);font-size:14px">${esc(superName)}</div></div>
-    </div>
-
-    <div class="fin-grid">
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title">Роли</div>
-          <button class="btn btn-primary btn-sm" id="roleAddBtn">+ Роль</button>
-        </div>
-        <div id="rolesList"></div>
-      </div>
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title">Админы</div>
-          <button class="btn btn-primary btn-sm" id="adminAddBtn">+ Админ</button>
-        </div>
-        <div id="adminsList"></div>
-      </div>
-    </div>
-  `;
-
-  renderRolesList();
-  renderAdminsList();
-  $('#roleAddBtn').addEventListener('click', () => openRoleModal());
-  $('#adminAddBtn').addEventListener('click', () => openAdminModal());
-}
-
-
-
-// Строим UI чекбоксов прав из state.sections (один источник правды)
-function buildPermissionsUI(currentPermsSet, tripleMode) {
-  // tripleMode=false для ролей (один чекбокс)
-  // tripleMode=true для админов (две колонки: +добавить / −отозвать)
-  let html = '';
-  for (const [secKey, sec] of Object.entries(state.sections)) {
-    if (sec.superadmin_only) continue;  // суперадмин-only права НЕ показываем
-    const items = [];
-    if (sec.view_perm) {
-      items.push([sec.view_perm, 'Просмотр: ' + (sec.title || secKey)]);
-    }
-    for (const [actKey, actLabel] of Object.entries(sec.actions || {})) {
-      items.push([actKey, actLabel]);
-    }
-    if (!items.length) continue;
-    html += `<div class="perm-group">
-      <div class="perm-group-title">${esc(sec.title || secKey)}</div>
-      <div class="perm-list">`;
-    for (const [key, label] of items) {
-      if (tripleMode) {
-        const addedSet = currentPermsSet && currentPermsSet.added;
-        const removedSet = currentPermsSet && currentPermsSet.removed;
-        const a = addedSet && addedSet.has(key) ? 'checked' : '';
-        const r = removedSet && removedSet.has(key) ? 'checked' : '';
-        html += `<div class="perm-row-tri">
-          <span class="perm-row-label">${esc(label)} <span class="mono muted">${esc(key)}</span></span>
-          <label class="perm-mini" title="Дать сверх роли"><input type="checkbox" data-add="${esc(key)}" ${a}> <span style="color:var(--green)">+</span></label>
-          <label class="perm-mini" title="Забрать из роли"><input type="checkbox" data-rem="${esc(key)}" ${r}> <span style="color:var(--red)">−</span></label>
-        </div>`;
-      } else {
-        const checked = currentPermsSet && currentPermsSet.has(key) ? 'checked' : '';
-        html += `<label class="perm-row">
-          <input type="checkbox" value="${esc(key)}" ${checked}>
-          <span>${esc(label)}</span>
-          <span class="mono muted">${esc(key)}</span>
-        </label>`;
-      }
-    }
-    html += '</div></div>';
-  }
-  return html;
-}
-
-
-
-
-
-function renderRolesList() {
-  const host = $('#rolesList');
-  if (!state.roles.length) {
-    host.innerHTML = '<div class="empty"><div class="title">Ролей пока нет</div></div>';
-    return;
-  }
-  host.innerHTML = state.roles.map(r => `
-    <div class="adm-item">
-      <div class="adm-item-main">
-        <div class="adm-item-name">${esc(r.name)}</div>
-        <div class="adm-item-sub">${esc(r.description || '—')} · <b>${(r.permissions || []).length}</b> прав</div>
-      </div>
-      <div class="adm-item-acts">
-        <button class="btn btn-ghost btn-sm" data-rid="${r.id}" data-act="ed-role">✎</button>
-        <button class="btn btn-ghost btn-sm" data-rid="${r.id}" data-act="del-role">${ICONS.trash}</button>
-      </div>
-    </div>
-  `).join('');
-  $$('#rolesList [data-act="ed-role"]').forEach(b => b.addEventListener('click', () =>
-    openRoleModal(state.roles.find(r => r.id == b.dataset.rid))));
-  $$('#rolesList [data-act="del-role"]').forEach(b => b.addEventListener('click', async () => {
-    if (!await showConfirm({ title: 'Удалить роль', message: 'Удалить роль?', okText: 'Удалить', danger: true })) return;
-    const r = await fetch(`/admin-api/roles/${b.dataset.rid}`, { method: 'DELETE' });
-    if (r.ok) { toast('Удалено', 'success'); renderRolesPage(); }
-    else toast('Ошибка', 'error');
-  }));
-}
-
-function renderAdminsList() {
-  const host = $('#adminsList');
-  if (!state.admins.length) {
-    host.innerHTML = '<div class="empty"><div class="title">Админов нет</div></div>';
-    return;
-  }
-  host.innerHTML = state.admins.map(a => {
-    const role = state.roles.find(r => r.id == a.role_id);
-    const cls = a.is_active ? '' : 'adm-item-off';
-    return `<div class="adm-item ${cls}">
-      <div class="adm-item-main">
-        <div class="adm-item-name">${esc(a.full_name || a.username || ('id:' + a.user_id))}</div>
-        <div class="adm-item-sub">
-          ${a.username ? '<span class="mono">@' + esc(a.username) + '</span> · ' : ''}
-          <span class="mono">${a.user_id}</span>
-          ${role ? '<span class="tag tag-blue" style="margin-left:6px">' + esc(role.name) + '</span>' : '<span class="muted" style="margin-left:6px">без роли</span>'}
-          ${(a.added_permissions || []).length ? '<span class="tag tag-green" style="margin-left:4px">+' + a.added_permissions.length + '</span>' : ''}
-          ${(a.removed_permissions || []).length ? '<span class="tag tag-red" style="margin-left:4px">−' + a.removed_permissions.length + '</span>' : ''}
-        </div>
-      </div>
-      <div class="adm-item-acts">
-        <button class="btn btn-ghost btn-sm" data-uid="${a.user_id}" data-act="ed-admin">✎</button>
-      </div>
-    </div>`;
-  }).join('');
-  $$('#adminsList [data-act="ed-admin"]').forEach(b => b.addEventListener('click', () =>
-    openAdminModal(state.admins.find(a => a.user_id == b.dataset.uid))));
-}
-
-// ---- Модалка роли ----
-
-function openRoleModal(existing) {
-  $('#roleModalTitle').textContent = existing ? 'Редактировать роль' : 'Новая роль';
-  $('#roleId').value = existing?.id || '';
-  $('#roleName').value = existing?.name || '';
-  $('#roleDesc').value = existing?.description || '';
-  const currentSet = new Set(existing?.permissions || []);
-  $('#rolePermsHost').innerHTML = buildPermissionsUI(currentSet, false);
-  openModal('roleModal');
-}
-
-async function saveRole() {
-  const id = $('#roleId').value;
-  const perms = Array.from($('#rolePermsHost').querySelectorAll('input:checked')).map(c => c.value);
-  const body = {
-    name: $('#roleName').value.trim(),
-    description: $('#roleDesc').value.trim(),
-    permissions: perms,
-  };
-  if (!body.name) { toast('Введи название', 'error'); return; }
-  const url = id ? `/admin-api/roles/${id}` : '/admin-api/roles';
-  const method = id ? 'PUT' : 'POST';
-  const r = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  if (r.ok) { toast('Сохранено', 'success'); closeModal('roleModal'); renderRolesPage(); }
-  else { const e = await r.json().catch(() => ({})); toast('Ошибка: ' + (e.error || r.status), 'error'); }
-}
-
-// ---- Модалка админа ----
-
-function openAdminModal(existing) {
-  const isEdit = !!existing;
-  $('#adminModalTitle').textContent = isEdit ? 'Редактировать админа' : 'Новый админ';
-  $('#adminUserId').value = existing?.user_id || '';
-  $('#adminUserId').readOnly = !!isEdit;
-  $('#adminFullName').value = existing?.full_name || '';
-  $('#adminUsername').value = existing?.username || '';
-  $('#adminActive').checked = existing ? !!existing.is_active : true;
-
-  const sel = $('#adminRole');
-  sel.innerHTML = '<option value="">— без роли —</option>' +
-    state.roles.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('');
-  sel.value = existing?.role_id || '';
-
-  const tripleSet = {
-    added: new Set(existing?.added_permissions || []),
-    removed: new Set(existing?.removed_permissions || []),
-  };
-  $('#adminPermsHost').innerHTML = buildPermissionsUI(tripleSet, true);
-  openModal('adminModal');
-}
-
-async function saveAdmin() {
-  const uid = parseInt($('#adminUserId').value || '0', 10);
-  if (!uid) { toast('Введи Telegram ID', 'error'); return; }
-  const added = Array.from($('#adminPermsHost').querySelectorAll('input[data-add]:checked')).map(c => c.dataset.add);
-  const removed = Array.from($('#adminPermsHost').querySelectorAll('input[data-rem]:checked')).map(c => c.dataset.rem);
-  const body = {
-    user_id: uid,
-    full_name: $('#adminFullName').value.trim(),
-    username: $('#adminUsername').value.trim(),
-    is_active: $('#adminActive').checked,
-    role_id: parseInt($('#adminRole').value || '0', 10) || null,
-    added_permissions: added,
-    removed_permissions: removed,
-  };
-  const r = await fetch('/admin-api/admin-users', {
-    method: 'POST', credentials: 'include',
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-  });
-  if (r.ok) { toast('Сохранено', 'success'); closeModal('adminModal'); renderRolesPage(); }
-  else { const e = await r.json().catch(() => ({})); toast('Ошибка: ' + (e.error || r.status), 'error'); }
-}
-
-
-
-
-
 /* ===================================================== */
 /* === FINANCE v2 — sources & funding ================== */
 /* ===================================================== */
@@ -5921,7 +5807,7 @@ async function renderFinancePage() {
     host.innerHTML = `<div class="empty"><span class="emoji">${ICONS.ban}</span><div class="title">Нет доступа</div></div>`;
     return;
   }
-  // загружаем всё параллельно
+  host.innerHTML = paneLoading('Загружаем финансы');
   let summary={}, expenses=[], investments=[], planned=[], sources=[], breakdown={};
   try {
     const [s,e,i,p,src,br] = await Promise.all([
@@ -5993,7 +5879,7 @@ async function renderFinancePage() {
 
     <!-- Финансовая раскладка -->
     <div class="card" style="margin-top:14px">
-      <div class="card-head"><div class="card-title">Финансовая раскладка</div><div class="card-sub">${money(breakdown.total_balance || 0)} — общий остаток</div></div>
+      <div class="card-head"><div class="card-title">Финансовая раскладка</div><div class="card-sub">${(breakdown.sources || []).length ? money(breakdown.total_balance || 0) + ' — остаток по источникам' : 'источники не заведены, расходы идут по категориям'}</div></div>
       <div class="tbl-wrap">
         <table class="tbl fin-breakdown-tbl">
           <colgroup>
@@ -6013,7 +5899,7 @@ async function renderFinancePage() {
               const s = row.source || {};
               const balCol = row.balance >= 0 ? 'var(--green)' : 'var(--red)';
               return `<tr>
-                <td><b>${esc(s.name)}</b> ${s.kind === 'service_pool' ? '<span class="muted" style="font-size:11px">(пул сервиса)</span>' : ''}</td>
+                <td><b>${esc(s.name)}</b> ${s.kind === 'service_pool' ? '<span class="muted" style="font-size: 13px">(пул сервиса)</span>' : ''}</td>
                 <td class="text-r"><span class="num">${money(row.contributed)}</span></td>
                 <td class="text-r"><span class="num" style="color:var(--red)">${money(row.spent)}</span></td>
                 <td class="text-r"><b class="num" style="color:${balCol}">${money(row.balance)}</b></td>
@@ -6034,8 +5920,7 @@ async function renderFinancePage() {
             const pct = Math.round(amt/total*100);
             return `<div class="fin-bar-row">
               <div class="fin-bar-label-wrap">
-                <span class="fin-bar-ico">${meta.label.split(' ')[0]}</span>
-                <span class="fin-bar-name">${meta.label.split(' ').slice(1).join(' ')}</span>
+                <span class="fin-bar-name">${meta.label}</span>
                 <span class="fin-bar-pct">${pct}%</span>
               </div>
               <div class="fin-bar-track"><div class="fin-bar-fill" style="width:${pct}%;background:${meta.color}"></div></div>
@@ -6048,7 +5933,7 @@ async function renderFinancePage() {
         <div class="card-head"><div class="card-title">История вложений</div></div>
         ${investments.length ? investments.map(inv => `
           <div class="fin-investor">
-            <span class="fin-investor-name">${esc(inv.investor_name || '?')} <span class="muted" style="font-size:11px">${esc((inv.invested_at||'').slice(0,10))}</span>${inv.note ? ' <span class="muted" style="font-size:11px">· ' + esc(inv.note) + '</span>' : ''}</span>
+            <span class="fin-investor-name">${esc(inv.investor_name || '?')} <span class="muted" style="font-size: 13px">${esc((inv.invested_at||'').slice(0,10))}</span>${inv.note ? ' <span class="muted" style="font-size: 13px">· ' + esc(inv.note) + '</span>' : ''}</span>
             <span class="fin-investor-amount">${money(inv.amount)}</span>
             ${canEdit ? `<button class="btn btn-ghost btn-sm fin-inv-del" data-iid="${inv.id}" style="margin-left:8px" title="Удалить вложение">${ICONS.trash}</button>` : ''}
           </div>
@@ -6310,18 +6195,16 @@ function renderFinExpensesTable(catFilter) {
     const funding = e.funding || [];
     const fundStr = funding.length
       ? funding.map(f => `<span class="tag tag-blue">${esc(f.source_name)}: ${money(f.amount)}</span>`).join(' ')
-      : '<span class="muted" style="font-size:11px">—</span>';
-    const ico = (cat.label || '').split(' ')[0];
-    const name = (cat.label || e.category || '').split(' ').slice(1).join(' ') || e.category;
+      : '<span class="muted" style="font-size: 13px">—</span>';
+    const name = cat.label || e.category || '';
     return `<tr>
-      <td><span class="mono" style="font-size:12px;color:var(--fg-3)">${esc(e.expense_date || '')}</span></td>
+      <td><span class="mono" style="font-size: 14px;color:var(--fg-3)">${esc(e.expense_date || '')}</span></td>
       <td>
-        <span style="display:inline-flex;align-items:center;gap:5px;padding:2px 8px 2px 4px;border-radius:6px;background:${cat.color}18;border:1px solid ${cat.color}30">
-          <span style="font-size:13px">${ico}</span>
-          <span style="font-size:12px;color:${cat.color};font-weight:500">${esc(name)}</span>
+        <span style="display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;background:${cat.color}18;border:1px solid ${cat.color}30">
+          <span style="font-size: 14px;color:${cat.color};font-weight:500">${esc(name)}</span>
         </span>
       </td>
-      <td style="max-width:220px;"><span style="font-size:13px">${esc(e.description || '')}</span></td>
+      <td style="max-width:220px;"><span style="font-size: 15px">${esc(e.description || '')}</span></td>
       <td>${fundStr}</td>
       <td class="text-r"><span class="num" style="color:var(--red);font-weight:700">${money(e.amount)}</span></td>
       ${canEdit ? `<td class="text-r" style="white-space:nowrap">

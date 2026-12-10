@@ -138,7 +138,7 @@ sb = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 # === РКН-блокировки 2026-11 === — доп. сервер за Cloudflare Tunnel, см. docs/vpn-servers-ip-block-runbook.md п.9.
 # Включается вручную после проверки, что vpn.tuvpn.ru резолвится через Cloudflare.
-CF_UNIVERSAL_ENABLED = True
+CF_UNIVERSAL_ENABLED = False
 CF_UNIVERSAL_SERVER = {
     "country_flag": "🌐",
     "country_name": "Обход блокировок",
@@ -208,11 +208,9 @@ def _compute_admin_permissions(tg_id) -> list:
 
 
 def has_permission(tg_id, perm: str) -> bool:
-    if tg_id is None:
-        return False
-    if int(tg_id) == SUPERADMIN_ID:
-        return True
-    return perm in _compute_admin_permissions(tg_id)
+    """Ролей больше нет: любой вошедший админ может всё.
+    Вход по-прежнему только у id из ADMIN_TG_IDS (сессия)."""
+    return tg_id is not None
 
 
 def require_perm(perm: str):
@@ -233,15 +231,14 @@ def require_perm(perm: str):
 
 
 def require_superadmin(fn):
-    """Декоратор: доступ только SUPERADMIN_ID. Для самых опасных операций
-    (роли, админы, установка серверов, массовая очистка блокировок)."""
+    """Раньше пускал только SUPERADMIN_ID. Теперь — любой вошедший админ."""
     @wraps(fn)
     def _wrapper(*args, **kwargs):
         if request.method == 'OPTIONS':
             return fn(*args, **kwargs)
         tg_id = getattr(request, 'admin_tg_id', None)
-        if tg_id is None or int(tg_id) != SUPERADMIN_ID:
-            return jsonify({"success": False, "error": "superadmin only"}), 403
+        if not has_permission(tg_id, "admin"):
+            return jsonify({"success": False, "error": "forbidden"}), 403
         return fn(*args, **kwargs)
     return _wrapper
 # ==================== END RBAC ====================
@@ -2107,10 +2104,29 @@ def server_edit(server_id):
         return jsonify({"success": False, "error": _err(e)}), 500
 # =================================================================
 
+def _client_port_tls(host, port, sni=None, timeout=6):
+    """TLS до адреса, который видит клиент (релейный порт). Панель может быть жива,
+    пока этот порт молчит."""
+    import socket
+    import ssl
+    import time as _t
+    t0 = _t.time()
+    try:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        with socket.create_connection((host, int(port)), timeout=timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=(sni or host)) as ssock:
+                ssock.version()
+        return True, int((_t.time() - t0) * 1000), None
+    except Exception as e:
+        return False, int((_t.time() - t0) * 1000), str(e)[:160]
+
+
 @app.route('/admin-api/servers/<server_id>/test', methods=['POST'])
 @require_perm("view_servers")
 def server_test(server_id):
-    """Проверить соединение с панелью 3X-UI. Запишет результат в БД."""
+    """Панель 3X-UI и TLS на клиентском порту. В базу пишется общий статус."""
     import time as _t
     try:
         srv_resp = sb.table("servers").select("*").eq("id", server_id).limit(1).execute()
@@ -2121,12 +2137,27 @@ def server_test(server_id):
         try:
             session, _ = xui_session(server)
             elapsed_ms = int((_t.time() - start) * 1000)
-            status = "up"
-            error = None
+            panel_ok = True
+            panel_err = None
         except Exception as e:
             elapsed_ms = int((_t.time() - start) * 1000)
+            panel_ok = False
+            panel_err = str(e)[:160]
+        tls_ok, tls_ms, tls_err = _client_port_tls(
+            server.get("server_ip"), server.get("server_port") or 443, server.get("sni")
+        )
+        if panel_ok and tls_ok:
+            status = "up"
+            error = None
+            elapsed_ms = tls_ms or elapsed_ms
+        else:
             status = "down"
-            error = str(e)
+            parts = []
+            if not tls_ok:
+                parts.append(f"порт клиента: {tls_err or 'нет TLS'}")
+            if not panel_ok:
+                parts.append(f"панель: {panel_err or 'не отвечает'}")
+            error = "; ".join(parts)
         try:
             sb.table("servers").update({
                 "last_check_at": datetime.utcnow().isoformat(),
@@ -2712,14 +2743,14 @@ def reply_ticket(ticket_id):
         }).execute()
         # Уведомить пользователя через support-бот
         msg = f"💬 <b>Ответ поддержки</b> (тикет #{ticket_id}):\n\n{text}"
-        _notify_user_support(user_id, msg)
+        delivered = _notify_user_support(user_id, msg)
         # Если тикет открыт — переводим в in_progress
         if ticket.get("status") == "open":
             sb.table("support_tickets").update({
                 "status": "in_progress",
                 "assigned_admin_id": admin_tg_id,
             }).eq("id", ticket_id).execute()
-        return jsonify({"success": True})
+        return jsonify({"success": True, "delivered": delivered})
     except Exception as e:
         return jsonify({"success": False, "error": _err(e)}), 500
 
@@ -3450,24 +3481,19 @@ def finance_breakdown():
         sources_r = sb.table("finance_sources").select("*").execute()
         sources = sources_r.data or []
         inv_r = sb.table("finance_investments").select("source_id,amount").execute()
-        exp_r = sb.table("finance_expenses").select("source_id,amount").execute()
+        # У finance_expenses нет source_id — расходы живут по категориям, не по источникам.
 
         from collections import defaultdict
         inv_by_src = defaultdict(float)
         for i in (inv_r.data or []):
             if i.get("source_id"):
                 inv_by_src[i["source_id"]] += float(i.get("amount") or 0)
-        exp_by_src = defaultdict(float)
-        for e in (exp_r.data or []):
-            if e.get("source_id"):
-                exp_by_src[e["source_id"]] += float(e.get("amount") or 0)
-
         rows = []
         total_balance = 0.0
         for src in sources:
             sid = src["id"]
             contributed = round(inv_by_src.get(sid, 0), 2)
-            spent = round(exp_by_src.get(sid, 0), 2)
+            spent = 0.0
             balance = round(contributed - spent, 2)
             total_balance += balance
             rows.append({"source": src, "contributed": contributed, "spent": spent, "balance": balance})
@@ -3608,14 +3634,28 @@ def register_receipt(pay_id):
         return jsonify({"success": False, "error": _err(e)}), 500
 
 
+def _user_id_match_parts(digits: str) -> list:
+    """Точный id и все id, которые начинаются с набранных цифр."""
+    digits = digits.strip()
+    if not digits.isdigit():
+        return []
+    parts = [f"user_id.eq.{digits}"]
+    for extra in range(1, max(0, 13 - len(digits))):
+        lo = int(digits + ("0" * extra))
+        hi = int(digits + ("9" * extra))
+        parts.append(f"and(user_id.gte.{lo},user_id.lte.{hi})")
+    return parts
+
+
 def _search_or_clause(fields, search: str) -> str:
-    """Собирает OR-условие ilike по текстовым полям + eq по числовому id,
-    если search состоит только из цифр. '%'/',' вырезаются — ломают синтаксис
-    PostgREST or=(...)."""
-    safe = search.replace(",", " ").replace("%", "").replace("(", "").replace(")", "").strip()
+    """OR: имя, фамилия, ник (с @ и без) и Telegram ID, включая начало ID."""
+    raw = search.strip()
+    if raw.startswith("@"):
+        raw = raw[1:]
+    safe = raw.replace(",", " ").replace("%", "").replace("(", "").replace(")", "").strip()
     parts = [f"{f}.ilike.%{safe}%" for f in fields]
-    if search.strip().isdigit():
-        parts.insert(0, f"user_id.eq.{search.strip()}")
+    if raw.isdigit():
+        parts = _user_id_match_parts(raw) + parts
     return ",".join(parts)
 
 
@@ -3786,10 +3826,18 @@ def payments_list():
         elif rf == 'registered':
             q = q.eq('receipt_status', 'registered')
         if search:
-            safe = search.replace(",", " ").replace("%", "")
+            safe = search.replace(",", " ").replace("%", "").strip()
+            if safe.startswith("@"):
+                safe = safe[1:]
             parts = [f'email.ilike.%{safe}%', f'provider_payment_id.ilike.%{safe}%']
-            if search.isdigit():
-                parts.append(f'user_id.eq.{search}')
+            su = sb.table('users').select('user_id').or_(
+                _search_or_clause(['username', 'first_name', 'last_name'], search)
+            ).limit(200).execute()
+            ids = [row['user_id'] for row in (su.data or [])]
+            if ids:
+                parts.append("user_id.in.(" + ",".join(str(i) for i in ids) + ")")
+            elif safe.isdigit():
+                parts.extend(_user_id_match_parts(safe))
             q = q.or_(",".join(parts))
 
         q = q.order('created_at', desc=True).range(page * limit, page * limit + limit - 1)
@@ -3886,9 +3934,12 @@ def yookassa_webhook():
             row = chk.data[0]
             if row.get("status") == "succeeded" and row.get("paid_at"):
                 already_processed = True
-                app.logger.info(f"[idempotency] Payment {payment_id} уже обработан — пропускаем выдачу подписки")
+                app.logger.info(f"[idempotency] Payment {payment_id} уже обработан — повторный webhook без выдачи и без уведомлений")
     except Exception as _e:
         app.logger.error(f"[idempotency] check error: {_e}")
+
+    if already_processed:
+        return jsonify({"ok": True}), 200
 
     # 3) Проверка суммы (защита от подмены тарифа)
     if parsed.get("status") == "succeeded" and not already_processed:
@@ -5257,16 +5308,19 @@ def analytics_today():
 
         open_tix = sb.table("support_tickets").select("id", count="exact").in_("status", ["open", "in_progress"]).execute()
 
-        # Последний статус каждого сервера из server_health
-        latest_health = sb.table("server_health").select("server_code,is_up").order("checked_at", desc=True).limit(100).execute().data
-        seen_srv = set()
+        # Только живые серверы. Старые коды (удалённая Германия 2) в истории
+        # здоровья не должны зажигать «offline».
+        active_codes = [
+            s.get("code") for s in (
+                sb.table("servers").select("code").eq("is_active", True).execute().data or []
+            ) if s.get("code")
+        ]
         offline_count = 0
-        for row in latest_health:
-            code = row.get("server_code") or row.get("code")
-            if code and code not in seen_srv:
-                seen_srv.add(code)
-                if not row.get("is_up"):
-                    offline_count += 1
+        for code in active_codes:
+            h = (sb.table("server_health").select("is_up")
+                 .eq("server_code", code).order("checked_at", desc=True).limit(1).execute().data or [])
+            if h and h[0].get("is_up") is False:
+                offline_count += 1
 
         return jsonify({
             "success": True,
@@ -5504,7 +5558,7 @@ def db_proxy(table):
 
             # limit/offset
             try:
-                limit = int(request.args.get("limit", 1000))
+                limit = int(request.args.get("limit", _DB_PROXY_MAX_LIMIT))
                 limit = min(limit, _DB_PROXY_MAX_LIMIT)
             except (TypeError, ValueError):
                 limit = 1000

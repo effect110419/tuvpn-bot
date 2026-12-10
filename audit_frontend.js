@@ -66,7 +66,7 @@ function _auditSubUrlRow(sc) {
   if (sc.error) return `<span class="tag tag-red">${esc(sc.error.slice(0,80))}</span>`;
   if (sc.note && sc.note.includes('Лимит устройств')) {
     return `<span class="tag tag-green">✓ Сервер доступен · ${sc.response_ms}ms</span>
-            <span class="muted" style="font-size:11px;margin-left:8px">Лимит устройств достигнут — это норма (2/2)</span>`;
+            <span class="muted" style="font-size: 13px;margin-left:8px">Лимит устройств достигнут — это норма (2/2)</span>`;
   }
   if (sc.valid_json) {
     return `<span class="tag tag-green">${ICONS.check} ${sc.response_ms}ms${sc.note ? ' · ' + esc(sc.note) : ''}</span>`;
@@ -79,10 +79,10 @@ function _deviceRow(d, uid) {
   return `<div class="aud-dev-row" data-devid="${d.id}">
     <span class="aud-dev-ico">${icon}</span>
     <div style="flex:1;min-width:0">
-      <div style="font-size:12px;font-weight:600">${esc(d.device_name || d.device_type || '?')}</div>
-      <div style="font-size:11px;color:var(--fg-3)">${esc(d.ip_address || '?')} · ${fmtDateTime(d.last_seen)}</div>
+      <div style="font-size: 14px;font-weight:600">${esc(d.device_name || d.device_type || '?')}</div>
+      <div style="font-size: 13px;color:var(--fg-3)">${esc(d.ip_address || '?')} · ${fmtDateTime(d.last_seen)}</div>
     </div>
-    <span class="tag ${d.is_active ? 'tag-green' : 'tag-red'}" style="font-size:10px;margin-right:6px">${d.is_active ? 'active' : 'off'}</span>
+    <span class="tag ${d.is_active ? 'tag-green' : 'tag-red'}" style="font-size: 12px;margin-right:6px">${d.is_active ? 'active' : 'off'}</span>
     ${d.is_active ? `<button class="btn btn-ghost btn-sm aud-dev-del"
        data-uid="${uid}" data-devid="${d.id}" data-devname="${esc(d.device_name || String(d.id))}"
        title="Удалить устройство из подписки" style="color:var(--fg-3);padding:3px 6px">✕</button>` : ''}
@@ -106,12 +106,7 @@ function renderAudit() {
       <div class="card-body" style="padding:18px">
         <div class="field" style="margin-bottom:12px">
           <label class="label">Пользователь</label>
-          <input id="auditUidInput" class="input mono" placeholder="Telegram ID или @username" list="auditUserList" style="width:100%">
-          <datalist id="auditUserList">
-            ${(state.users || []).slice(0, 200).map(u =>
-              `<option value="${u.user_id}">${esc(displayName(u))} · ${u.user_id}</option>`
-            ).join('')}
-          </datalist>
+          <input id="auditUidInput" class="input" placeholder="Имя, @username или Telegram ID" autocomplete="off" style="width:100%">
         </div>
         <button class="btn btn-primary" id="auditRunBtn" style="width:100%">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
@@ -122,23 +117,16 @@ function renderAudit() {
     <div id="auditResult"></div>
   `;
   $('#auditRunBtn').addEventListener('click', runAudit);
-  $('#auditUidInput').addEventListener('keydown', e => { if (e.key === 'Enter') runAudit(); });
+  attachUserSuggest($('#auditUidInput'));
+  $('#auditUidInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.defaultPrevented) runAudit();
+  });
 }
 
 async function runAudit() {
   const raw = ($('#auditUidInput') || {}).value || '';
-  const trimmed = raw.trim().replace(/^@/, '');
-  let uid = null;
-  const byId = parseInt(trimmed, 10);
-  if (!isNaN(byId) && byId > 0) {
-    uid = byId;
-  } else if (trimmed) {
-    const found = (state.users || []).find(u =>
-      u.username && u.username.toLowerCase() === trimmed.toLowerCase()
-    );
-    if (found) uid = found.user_id;
-  }
-  if (!uid) { toast('Введите Telegram ID пользователя', 'error'); return; }
+  const uid = resolveUserQuery(raw);
+  if (!uid) { toast('Не нашёл пользователя. Выбери его из списка или введи точный ID.', 'error'); return; }
 
   const btn = $('#auditRunBtn');
   const resultEl = $('#auditResult');
@@ -185,8 +173,8 @@ function renderAuditReport(r, host) {
         : '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>'
       }</span>
       <div style="flex:1">
-        <div style="font-weight:700;font-size:15px">${esc(displayName(u)||String(r.uid))} · ID ${r.uid}</div>
-        <div style="font-size:13px;color:var(--fg-2);margin-top:2px">
+        <div style="font-weight:700;font-size: 17px">${esc(displayName(u)||String(r.uid))} · ID ${r.uid}</div>
+        <div style="font-size: 15px;color:var(--fg-2);margin-top:2px">
           Диагностика: ${new Date(r.ts).toLocaleString('ru-RU')}
           · ${issues.length===0?'<span style="color:var(--green)">Проблем не обнаружено</span>':`<span style="color:${scoreColor}">${issues.length} проблем</span>`}
         </div>
@@ -215,7 +203,7 @@ function renderAuditReport(r, host) {
           <div class="info"><span class="info-k">Имя</span><span class="info-v">${esc([u.first_name,u.last_name].filter(Boolean).join(' ')||'—')}</span></div>
           <div class="info"><span class="info-k">Регистрация</span><span class="info-v">${fmtDateTime(u.created_at)}</span></div>
           <div class="info"><span class="info-k">Бонусных дней</span><span class="info-v num">${u.bonus_days||0}</span></div>
-          <div class="info"><span class="info-k">client_uuid</span><span class="info-v mono" style="font-size:10px">${u.client_uuid?esc(u.client_uuid):'—'}</span></div>
+          <div class="info"><span class="info-k">client_uuid</span><span class="info-v mono" style="font-size: 12px">${u.client_uuid?esc(u.client_uuid):'—'}</span></div>
           <div class="info"><span class="info-k">Кампания</span><span class="info-v">${u.campaign_code?esc(u.campaign_code):'—'}</span></div>
           <div class="info"><span class="info-k">Рефералов привёл</span><span class="info-v num">${r.referred_count}</span></div>
           ${r.referrer?`<div class="info"><span class="info-k">Кто пригласил</span><span class="info-v">${esc((r.referrer.first_name||'')+(r.referrer.last_name?' '+r.referrer.last_name:''))} (${r.referrer.user_id})</span></div>`:''}
@@ -231,9 +219,9 @@ function renderAuditReport(r, host) {
             <div class="info"><span class="info-k">Устройств зарег.</span><span class="info-v num">${(r.devices||[]).filter(d=>d.is_active).length} / ${sub.devices}</span></div>
             <div class="info"><span class="info-k">Начало</span><span class="info-v">${fmtDateTime(sub.started_at)}</span></div>
             <div class="info"><span class="info-k">Истекает</span><span class="info-v" style="${daysLeft!==null&&daysLeft<3?'color:var(--red)':''}">${fmtDateTime(sub.expires_at)} <span class="muted">(${daysLeft} дн)</span></span></div>
-            <div class="info"><span class="info-k">UUID</span><span class="info-v mono" style="font-size:10px">${esc((sub.sub_url||'').split('/sub/')[1]||'—')}</span></div>
-            <div class="info"><span class="info-k">sub_url</span><span class="info-v mono" style="font-size:10px;word-break:break-all">${esc(sub.sub_url||'—')}</span></div>
-          ` : '<div class="empty" style="padding:18px 0;text-align:center"><div style="font-size:13px;color:var(--fg-3)">Нет активной подписки</div></div>'}
+            <div class="info"><span class="info-k">UUID</span><span class="info-v mono" style="font-size: 12px">${esc((sub.sub_url||'').split('/sub/')[1]||'—')}</span></div>
+            <div class="info"><span class="info-k">sub_url</span><span class="info-v mono" style="font-size: 12px;word-break:break-all">${esc(sub.sub_url||'—')}</span></div>
+          ` : '<div class="empty" style="padding:18px 0;text-align:center"><div style="font-size: 15px;color:var(--fg-3)">Нет активной подписки</div></div>'}
         </div>
       </div>
     </div>
@@ -242,7 +230,7 @@ function renderAuditReport(r, host) {
     <div class="card" style="margin-bottom:16px">
       <div class="card-head">
         <div class="card-title">Статус на серверах</div>
-        <div style="font-size:12px;color:var(--fg-3)">${srvOk}/${srvTotal} OK</div>
+        <div style="font-size: 14px;color:var(--fg-3)">${srvOk}/${srvTotal} OK</div>
       </div>
       <div class="card-body" style="padding:12px 16px" id="auditSrvList">
         ${r.server_checks.length===0
@@ -256,7 +244,7 @@ function renderAuditReport(r, host) {
       <div class="card-head"><div class="card-title">Проверка ссылки подписки</div></div>
       <div class="card-body" style="padding:12px 16px">
         ${_auditSubUrlRow(r.sub_url_check)}
-        ${r.sub_url_check&&r.sub_url_check.url?`<div class="info" style="margin-top:8px"><span class="info-k">URL</span><span class="info-v mono" style="font-size:10px;word-break:break-all">${esc(r.sub_url_check.url)}</span></div>`:''}
+        ${r.sub_url_check&&r.sub_url_check.url?`<div class="info" style="margin-top:8px"><span class="info-k">URL</span><span class="info-v mono" style="font-size: 12px;word-break:break-all">${esc(r.sub_url_check.url)}</span></div>`:''}
       </div>
     </div>
 
@@ -265,14 +253,14 @@ function renderAuditReport(r, host) {
       <div class="card">
         <div class="card-head">
           <div class="card-title">Зарегистрированные устройства (${r.devices.length})</div>
-          ${sub?`<div style="font-size:11px;color:var(--fg-3)">${(r.devices||[]).filter(d=>d.is_active).length}/${sub.devices} слотов занято</div>`:''}
+          ${sub?`<div style="font-size: 13px;color:var(--fg-3)">${(r.devices||[]).filter(d=>d.is_active).length}/${sub.devices} слотов занято</div>`:''}
         </div>
         <div class="card-body" style="padding:12px 16px" id="auditDevList">
           ${r.devices.length===0
             ? '<div class="muted" style="text-align:center;padding:8px">Нет устройств</div>'
             : [...r.devices].sort((a,b)=>(b.is_active?1:0)-(a.is_active?1:0)).slice(0,10).map(d => _deviceRow(d, r.uid)).join('')}
         </div>
-        ${r.devices.length===0&&sub?`<div class="card-body" style="padding:0 16px 12px;font-size:12px;color:var(--fg-3)">Устройства регистрируются при первом обращении к sub_url</div>`:''}
+        ${r.devices.length===0&&sub?`<div class="card-body" style="padding:0 16px 12px;font-size: 14px;color:var(--fg-3)">Устройства регистрируются при первом обращении к sub_url</div>`:''}
       </div>
       <!-- Платежи -->
       <div class="card">
@@ -284,10 +272,10 @@ function renderAuditReport(r, host) {
               <div class="lst-row" style="padding:6px 0">
                 <div class="lst-ico ${p.status==='succeeded'?'green':p.status==='pending'?'yellow':'red'}">${p.status==='succeeded'?'✓':'✕'}</div>
                 <div class="lst-main">
-                  <div class="lst-title" style="font-size:12px">${money(p.amount)} · ${p.months||'?'} мес / ${p.devices||'?'} уст</div>
+                  <div class="lst-title" style="font-size: 14px">${money(p.amount)} · ${p.months||'?'} мес / ${p.devices||'?'} уст</div>
                   <div class="lst-sub">${fmtDateTime(p.created_at)}</div>
                 </div>
-                <span class="tag tag-${p.status==='succeeded'?'green':'red'}" style="font-size:10px">${esc(p.status)}</span>
+                <span class="tag tag-${p.status==='succeeded'?'green':'red'}" style="font-size: 12px">${esc(p.status)}</span>
               </div>`).join('')}
         </div>
       </div>
@@ -301,10 +289,10 @@ function renderAuditReport(r, host) {
           <div class="lst-row" style="padding:5px 0">
             <div class="lst-ico ${s.status==='active'?'green':'red'}">${s.status==='active'?'✓':'✕'}</div>
             <div class="lst-main">
-              <div style="font-size:12px">${s.devices} уст · до ${fmtDate(s.expires_at)}</div>
-              <div class="lst-sub" style="font-size:10px;word-break:break-all">${esc((s.sub_url||'').split('/sub/')[1]||'—')}</div>
+              <div style="font-size: 14px">${s.devices} уст · до ${fmtDate(s.expires_at)}</div>
+              <div class="lst-sub" style="font-size: 12px;word-break:break-all">${esc((s.sub_url||'').split('/sub/')[1]||'—')}</div>
             </div>
-            <span class="tag tag-${s.status==='active'?'green':'red'}" style="font-size:10px">${esc(s.status)}</span>
+            <span class="tag tag-${s.status==='active'?'green':'red'}" style="font-size: 12px">${esc(s.status)}</span>
           </div>`).join('')}
       </div>
     </div>` : ''}
@@ -338,8 +326,8 @@ function renderAuditReport(r, host) {
             <div style="display:flex;align-items:flex-start;gap:10px;padding:5px 0;border-bottom:1px solid var(--bg-3)">
               <span style="min-width:18px;display:inline-flex;color:${ev.color}">${ev.icon}</span>
               <div style="flex:1;min-width:0">
-                <div style="font-size:12px;color:${ev.color}">${ev.text}</div>
-                <div style="font-size:11px;color:var(--fg-3)">${fmtDateTime(ev.ts)}</div>
+                <div style="font-size: 14px;color:${ev.color}">${ev.text}</div>
+                <div style="font-size: 13px;color:var(--fg-3)">${fmtDateTime(ev.ts)}</div>
               </div>
             </div>`).join('');
         })()}
@@ -442,10 +430,7 @@ async function renderWatchlist() {
         <div class="card-body" style="padding:16px">
           <div class="field" style="margin-bottom:10px">
             <label class="label">Telegram ID</label>
-            <input id="wlUidInput" class="input mono" placeholder="784871620" list="wlUserList">
-            <datalist id="wlUserList">
-              ${(state.users||[]).slice(0,200).map(u=>`<option value="${u.user_id}">${esc(displayName(u))} · ${u.user_id}</option>`).join('')}
-            </datalist>
+            <input id="wlUidInput" class="input" placeholder="Имя, @username или Telegram ID" autocomplete="off">
           </div>
           <div style="display:flex;gap:8px">
             <button class="btn btn-success btn-sm" id="wlAddConfirmBtn">Добавить</button>
@@ -454,9 +439,10 @@ async function renderWatchlist() {
         </div>
       </div>
     </div>
-    <div id="wlContent"><div class="loading-indicator"><div class="spinner"></div><span>Загрузка…</span></div></div>
+    <div id="wlContent">${paneLoading('Загружаем VIP')}</div>
   `;
   $('#wlAddBtn').addEventListener('click', () => { const b=$('#wlAddBlock'); b.style.display=b.style.display==='none'?'':'none'; });
+  attachUserSuggest($('#wlUidInput'));
   $('#wlAddCancelBtn').addEventListener('click', () => { $('#wlAddBlock').style.display='none'; });
   $('#wlAddConfirmBtn').addEventListener('click', wlAddUser);
   $('#wlRefreshBtn').addEventListener('click', () => loadWatchlistAudit(true));
@@ -508,8 +494,8 @@ function renderWatchlistContent() {
   if (_wl.list.length === 0) {
     host.innerHTML = `<div class="empty" style="padding:40px 0;text-align:center">
       <div style="display:flex;justify-content:center;margin-bottom:12px;opacity:.5">${ICONS.star.replace('width="13" height="13"', 'width="32" height="32"')}</div>
-      <div class="title" style="font-size:14px">Список пуст</div>
-      <div class="sub" style="font-size:12px">Добавьте важных пользователей через кнопку «+ Добавить»</div>
+      <div class="title" style="font-size: 16px">Список пуст</div>
+      <div class="sub" style="font-size: 14px">Добавьте важных пользователей через кнопку «+ Добавить»</div>
     </div>`;
     return;
   }
@@ -555,10 +541,10 @@ function renderWatchlistCard(item, res, name, u) {
   return `<div class="wl-card" style="border-color:${borderColor}">
     <div class="wl-card-head">
       <div class="u-cell">
-        <div class="u-ava" style="width:32px;height:32px;font-size:13px;background:${avaColor(uid)}">${u?avaInitial(u):name[0].toUpperCase()}</div>
+        <div class="u-ava" style="width:32px;height:32px;font-size: 15px;background:${avaColor(uid)}">${u?avaInitial(u):name[0].toUpperCase()}</div>
         <div>
-          <div style="font-weight:700;font-size:13px">${esc(name)}</div>
-          <div style="font-size:11px;color:var(--fg-3)">id ${uid}${u&&u.username?' · @'+esc(u.username):''}</div>
+          <div style="font-weight:700;font-size: 15px">${esc(name)}</div>
+          <div style="font-size: 13px;color:var(--fg-3)">id ${uid}${u&&u.username?' · @'+esc(u.username):''}</div>
         </div>
       </div>
       <div style="display:flex;gap:4px;align-items:center">
@@ -571,19 +557,18 @@ function renderWatchlistCard(item, res, name, u) {
       <div class="wl-row"><span class="wl-k">Подписка</span><span class="wl-v">${sub?`<span class="tag tag-green">active</span> ${sub.devices} уст · ${daysLeft!==null?daysLeft+' дн':'?'}`:'<span class="tag tag-red">нет</span>'}</span></div>
       <div class="wl-row"><span class="wl-k">Серверы</span><span class="wl-v">${srvTotal===0?'<span class="muted">—</span>':srvOk===srvTotal?`<span class="tag tag-green">✓ ${srvOk}/${srvTotal}</span>`:`<span class="tag tag-red">✕ ${srvOk}/${srvTotal}</span>`}</span></div>
       <div class="wl-row"><span class="wl-k">sub_url</span><span class="wl-v">${subChk?(subChk.valid_json?`<span class="tag tag-green">✓ ${subChk.response_ms}ms</span>`:`<span class="tag tag-red">✕</span>`):'<span class="muted">—</span>'}</span></div>
-      ${issues.length?`<div class="wl-issues">${issues.slice(0,3).map(i=>`<div class="aud-issue">• ${esc(i)}</div>`).join('')}${issues.length>3?`<div class="muted" style="font-size:11px">+${issues.length-3} ещё</div>`:''}</div>`:''}
+      ${issues.length?`<div class="wl-issues">${issues.slice(0,3).map(i=>`<div class="aud-issue">• ${esc(i)}</div>`).join('')}${issues.length>3?`<div class="muted" style="font-size: 13px">+${issues.length-3} ещё</div>`:''}</div>`:''}
     </div>
     <div class="wl-card-foot">
-      ${res?`<span style="font-size:10px;color:var(--fg-3)">проверено ${new Date(res.ts).toLocaleTimeString('ru-RU')}</span>`:'<span style="font-size:10px;color:var(--fg-3)">ожидание…</span>'}
+      ${res?`<span style="font-size: 12px;color:var(--fg-3)">проверено ${new Date(res.ts).toLocaleTimeString('ru-RU')}</span>`:'<span style="font-size: 12px;color:var(--fg-3)">ожидание…</span>'}
       <button class="btn btn-ghost btn-sm" data-act="wl-grant" data-uid="${uid}">${ICONS.calendar} Продлить</button>
     </div>
   </div>`;
 }
 
 async function wlAddUser() {
-  const raw=($('#wlUidInput')||{}).value||'';
-  const uid=parseInt(raw.trim(),10);
-  if(!uid||isNaN(uid)){toast('Введите Telegram ID','error');return;}
+  const uid = resolveUserQuery(($('#wlUidInput') || {}).value || '');
+  if (!uid) { toast('Не нашёл пользователя. Выбери его из списка или введи точный ID.', 'error'); return; }
   const btn=$('#wlAddConfirmBtn');
   btn.disabled=true;btn.textContent='…';
   try {
@@ -624,16 +609,16 @@ function wlStartAutoRefresh() {
 (function() {
   const style = document.createElement('style');
   style.textContent = `
-    .aud-loading{display:flex;align-items:center;padding:32px;color:var(--fg-2);font-size:14px}
-    .aud-issue{font-size:12px;color:var(--fg-2);padding:3px 0;border-bottom:1px solid var(--border)}
+    .aud-loading{display:flex;align-items:center;padding:32px;color:var(--fg-2);font-size: 16px}
+    .aud-issue{font-size: 14px;color:var(--fg-2);padding:3px 0;border-bottom:1px solid var(--border)}
     .aud-issue:last-child{border-bottom:none}
     .aud-srv-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)}
     .aud-srv-row:last-child{border-bottom:none}
-    .aud-srv-name{min-width:130px;font-size:13px;font-weight:600}
-    .aud-srv-detail{font-size:11px;color:var(--fg-3)}
+    .aud-srv-name{min-width:130px;font-size: 15px;font-weight:600}
+    .aud-srv-detail{font-size: 13px;color:var(--fg-3)}
     .aud-dev-row{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--border)}
     .aud-dev-row:last-child{border-bottom:none}
-    .aud-dev-ico{font-size:16px;width:20px;text-align:center}
+    .aud-dev-ico{font-size: 17.5px;width:20px;text-align:center}
     .wl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
     .wl-card{background:var(--bg-2);border:1px solid var(--border);border-radius:10px;overflow:hidden}
     .wl-card-head{padding:14px 16px 10px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--border)}
@@ -642,8 +627,8 @@ function wlStartAutoRefresh() {
     .wl-card-foot{padding:8px 16px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;background:var(--bg-3)}
     .wl-row{display:flex;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border)}
     .wl-row:last-child{border-bottom:none}
-    .wl-k{font-size:11px;color:var(--fg-3)}
-    .wl-v{font-size:12px}
+    .wl-k{font-size: 13px;color:var(--fg-3)}
+    .wl-v{font-size: 14px}
     .wl-issues{margin-top:8px;padding:6px 8px;background:var(--red-dim);border-radius:6px}
     .wl-issues .aud-issue{border-bottom:none;padding:1px 0}
   `;

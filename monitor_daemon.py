@@ -206,19 +206,28 @@ def xui_check(server):
         return False, int((time.time() - t0) * 1000), None, str(e)[:200]
 
 
-# Последнее известное состояние сервиса на сервер — для дебаунса алертов
-# (шлём только на смене состояния, не на каждом цикле). Живёт в памяти процесса:
-# рестарт демона в худшем случае даст один спорный алерт, не страшно.
-_last_service_state = {}
+# Подтверждённое состояние и сколько проверок подряд его держат.
+# Один сбой TLS (таймаут до релея) не значит, что узел лёг: алерт только после
+# двух одинаковых результатов подряд, и только когда подтверждённое состояние сменилось.
+_alert_state = {}
+_ALERT_CONFIRM = 2
 
 
 def _handle_alert(code, name, service_up, err):
-    prev = _last_service_state.get(code)
-    _last_service_state[code] = service_up
+    st = _alert_state.setdefault(code, {"pending": None, "n": 0, "stable": None})
+    if st["pending"] is service_up:
+        st["n"] += 1
+    else:
+        st["pending"] = service_up
+        st["n"] = 1
+    if st["n"] < _ALERT_CONFIRM:
+        return
+    if st["stable"] is service_up:
+        return
+    prev = st["stable"]
+    st["stable"] = service_up
     if prev is None:
-        return  # первый цикл после старта демона — не с чем сравнивать, не алертим
-    if prev == service_up:
-        return  # состояние не менялось
+        return
     if service_up:
         notify_admin(f"✅ <b>{name or code} снова доступен</b>\n\nVPN-порт отвечает на TLS-хендшейк.")
     else:
@@ -236,7 +245,10 @@ def check_one(server):
 
     panel_up, panel_latency, clients, panel_err = xui_check(server)
     tcp_ok, _ = check_tcp(ip, port)                            # порт открыт?
-    service_up, service_lat = check_tls_handshake(ip, port, sni=sni)    # реальный сигнал "VPN работает"
+    service_up, service_lat = check_tls_handshake(ip, port, sni=sni)
+    if not service_up:
+        time.sleep(3)
+        service_up, service_lat = check_tls_handshake(ip, port, sni=sni)
     target_ok, target_lat = check_tls_handshake(sni, 443) if sni else (None, None)
 
     _handle_alert(code, name, service_up, panel_err)

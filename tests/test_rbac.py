@@ -24,11 +24,10 @@ def test_none_tg_id_has_no_permission(proxy):
     assert proxy.has_permission(None, "view_users") is False
 
 
-def test_non_superadmin_without_admin_record_has_no_permissions(proxy):
+def test_non_superadmin_without_admin_record_still_has_access(proxy):
+    """Ролей нет: любой вошедший tg_id проходит, запись в support_admins не нужна."""
     proxy.sb.table.return_value.select.return_value.eq.return_value.eq.return_value.limit.return_value.execute.return_value = db_result([])
-    perms = proxy._compute_admin_permissions(999)
-    assert perms == []
-    assert proxy.has_permission(999, "view_users") is False
+    assert proxy.has_permission(999, "view_users") is True
 
 
 def test_non_superadmin_gets_role_plus_added_minus_removed(proxy, monkeypatch):
@@ -52,11 +51,11 @@ def test_non_superadmin_gets_role_plus_added_minus_removed(proxy, monkeypatch):
     assert perms == {"view_users", "view_finance"}
 
 
-def test_require_perm_blocks_without_permission(client, login_as):
-    headers = login_as(111)  # обычный админ без прав
+def test_require_perm_allows_any_logged_in_admin(client, login_as, proxy):
+    headers = login_as(111)
+    proxy.sb.table.return_value.select.return_value.order.return_value.execute.return_value = db_result([])
     r = client.get("/admin-api/servers", headers=headers)
-    assert r.status_code == 403
-    assert r.get_json()["required_permission"] == "view_servers"
+    assert r.status_code == 200
 
 
 def test_require_perm_allows_superadmin(client, login_as, proxy):
@@ -66,14 +65,11 @@ def test_require_perm_allows_superadmin(client, login_as, proxy):
     assert r.status_code == 200
 
 
-def test_require_superadmin_blocks_even_with_full_custom_permissions(client, login_as, proxy, monkeypatch):
-    """Ключевая проверка: require_superadmin игнорирует даже 'manage_roles' —
-    роли/админы/install_server доступны ТОЛЬКО SUPERADMIN_ID, без исключений."""
+def test_former_superadmin_routes_open_to_any_admin(client, login_as, proxy):
     headers = login_as(222)
-    monkeypatch.setattr(proxy, "has_permission", lambda tg_id, perm: True)  # admin "умеет всё"
+    proxy.sb.table.return_value.select.return_value.order.return_value.execute.return_value = db_result([])
     r = client.get("/admin-api/roles", headers=headers)
-    assert r.status_code == 403
-    assert r.get_json()["error"] == "superadmin only"
+    assert r.status_code == 200
 
 
 def test_no_session_cookie_returns_401(client):

@@ -147,11 +147,11 @@ def test_db_proxy_write_to_support_admins_blocked(client, login_as, proxy):
     assert r.status_code == 403
 
 
-def test_db_proxy_read_requires_permission(client, login_as, proxy):
-    headers = login_as(111)  # не суперадмин, без прав
+def test_db_proxy_read_allowed_for_any_admin(client, login_as, proxy):
+    headers = login_as(111)
+    proxy.sb.table.return_value.select.return_value.limit.return_value.execute.return_value = db_result([{"id": 1}])
     r = client.get("/admin-api/db/payments", headers=headers)
-    assert r.status_code == 403
-    assert r.get_json()["required_permission"] == "view_finance"
+    assert r.status_code == 200
 
 
 def test_db_proxy_read_allowed_for_superadmin(client, login_as, proxy):
@@ -271,11 +271,13 @@ def test_payments_list_basic_shape(client, login_as, proxy):
     assert body["total"] == 1
 
 
-def test_payments_list_requires_view_finance(client, login_as, proxy):
-    headers = login_as(111)  # не суперадмин, без прав
+def test_payments_list_allowed_for_any_admin(client, login_as, proxy):
+    headers = login_as(111)
+    proxy.sb.table.return_value.select.return_value.order.return_value.range.return_value.execute.return_value = db_result(
+        [{"id": 1, "amount": 599}], count=1
+    )
     r = client.get("/admin-api/payments_list", headers=headers)
-    assert r.status_code == 403
-    assert r.get_json()["required_permission"] == "view_finance"
+    assert r.status_code == 200
 
 
 def test_my_permissions_sections_not_empty(client, login_as, proxy):
