@@ -1,35 +1,22 @@
-"""Тарифы TuVPN. Один источник для бота, вебхука и админки.
+"""Тарифы TuVPN. Один источник для бота и вебхука.
 
-Опора: 2 устройства на 1 месяц = 359 ₽.
-Это ниже конкурентов (390–399 ₽ за похожий объём) и выше прежних 249 ₽.
-Чем длиннее срок, тем ниже цена месяца.
+Прежняя сетка: 1, 2 и 5 устройств на 1, 3 и 12 месяцев.
 """
 
-MONTHLY_RUB = {
-    1: 219,
-    2: 359,
-    3: 499,
-    4: 639,
-    5: 779,
-    6: 909,
-    7: 1029,
-    8: 1139,
-    9: 1239,
-    10: 1329,
+RUB = {
+    1: {1: 149, 3: 399, 12: 1399},
+    2: {1: 249, 3: 649, 12: 2299},
+    5: {1: 599, 3: 1599, 12: 5499},
 }
-
-# Доля от помесячной оплаты. 6 месяцев заметно выгоднее, чем шесть раз по месяцу.
-PERIOD_KEEP = {
-    1: 1.00,
-    2: 0.95,
-    3: 0.90,
-    4: 0.86,
-    5: 0.83,
-    6: 0.80,
+STARS = {
+    1: {1: 80, 3: 215, 12: 755},
+    2: {1: 135, 3: 350, 12: 1240},
+    5: {1: 325, 3: 865, 12: 2970},
 }
+PERIOD_DAYS = {1: 30, 3: 90, 12: 365}
 
-DEVICES = list(range(1, 11))
-MONTHS = list(range(1, 7))
+DEVICES = [1, 2, 5]
+MONTHS = [1, 3, 12]
 
 
 def price_rub(devices, months) -> int | None:
@@ -38,24 +25,16 @@ def price_rub(devices, months) -> int | None:
         months = int(months)
     except (TypeError, ValueError):
         return None
-    monthly = MONTHLY_RUB.get(devices)
-    keep = PERIOD_KEEP.get(months)
-    if monthly is None or keep is None:
-        return None
-    if months == 1:
-        return monthly
-    raw = monthly * months * keep
-    rounded = int(round(raw / 10.0) * 10)
-    if rounded % 10 == 0:
-        rounded -= 1
-    return rounded
+    return RUB.get(devices, {}).get(months)
 
 
 def price_stars(devices, months) -> int | None:
-    rub = price_rub(devices, months)
-    if rub is None:
+    try:
+        devices = int(devices)
+        months = int(months)
+    except (TypeError, ValueError):
         return None
-    return max(1, int(round(rub * 0.54)))
+    return STARS.get(devices, {}).get(months)
 
 
 def period_days(months) -> int:
@@ -63,13 +42,13 @@ def period_days(months) -> int:
         months = int(months)
     except (TypeError, ValueError):
         return 0
-    if months not in PERIOD_KEEP:
-        return 0
-    return months * 30
+    return PERIOD_DAYS.get(months, 0)
 
 
 def month_label(months) -> str:
     n = int(months)
+    if n == 12:
+        return "1 год"
     if n % 10 == 1 and n % 100 != 11:
         word = "месяц"
     elif 2 <= n % 10 <= 4 and n % 100 not in (12, 13, 14):

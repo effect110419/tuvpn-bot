@@ -46,13 +46,12 @@ def test_rewrite_bypass_switches_grpc_and_drops_vision(proxy):
     settings = {"clients": [{"id": "u", "flow": "xtls-rprx-vision"}]}
     server = {"short_id": "aabbccdd", "sni": "www.wildberries.ru"}
     ss, st = proxy.rewrite_inbound_for_profile(stream, settings, server, "bypass")
-    assert ss["network"] == "xhttp"
-    assert ss["security"] == "none"
-    assert "tcpSettings" not in ss
-    assert ss["xhttpSettings"]["path"] == "/b/aabbccdd/"
-    assert ss["xhttpSettings"]["mode"] == "packet-up"
+    assert ss["network"] == "grpc"
+    assert ss["security"] == "reality"
+    assert ss["grpcSettings"]["serviceName"] == "edge.v1.FeedService"
     assert "flow" not in st["clients"][0]
-    assert ss["realitySettings"]["serverNames"] == ["www.wildberries.ru"]
+    assert ss["realitySettings"]["serverNames"] == ["153.51.177.109.sslip.io"]
+    assert ss["realitySettings"]["target"] == "153.51.177.109:8443"
     ss2, st2 = proxy.rewrite_inbound_for_profile(ss, st, server, "normal")
     assert ss2["network"] == "tcp"
     assert ss2["security"] == "reality"
@@ -75,14 +74,14 @@ def test_grpc_subscription_uses_relay_tls_front():
     outbound = cfg["outbounds"][0]
     nxt = outbound["settings"]["vnext"][0]
     stream = outbound["streamSettings"]
-    assert nxt["address"] == "153.51.177.109"
+    assert nxt["address"] == "153.51.177.109.sslip.io"
     assert nxt["port"] == 443
-    assert stream["security"] == "tls"
-    assert stream["network"] == "xhttp"
-    assert stream["xhttpSettings"]["mode"] == "packet-up"
-    assert stream["xhttpSettings"]["path"] == "/b/aabbccdd/"
-    assert stream["tlsSettings"]["serverName"] == "sub.tuvpn.ru"
-    assert "realitySettings" not in stream
+    assert stream["security"] == "reality"
+    assert stream["network"] == "grpc"
+    assert stream["grpcSettings"]["serviceName"] == "edge.v1.FeedService"
+    assert stream["realitySettings"]["serverName"] == "153.51.177.109.sslip.io"
+    assert stream["realitySettings"]["publicKey"] == "abc"
+    assert nxt["users"][0]["flow"] == ""
 
 
 def test_install_server_rejects_invalid_code_slug(client, login_as, proxy):

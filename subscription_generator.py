@@ -13,9 +13,11 @@ from routing_rules import (
 )
 
 
-# Телефон подключается к адресу в белом списке. Сертификат и SNI — sub.tuvpn.ru.
-BYPASS_FRONT_ADDR = "153.51.177.109"
-BYPASS_FRONT_HOST = "sub.tuvpn.ru"
+# Телефон резолвит имя, попадает на этот IP, и в сертификате то же имя.
+BYPASS_FRONT_IP = "153.51.177.109"
+BYPASS_FRONT_ADDR = "153.51.177.109.sslip.io"
+BYPASS_FRONT_HOST = "153.51.177.109.sslip.io"
+BYPASS_REALITY_TARGET = "153.51.177.109:8443"
 BYPASS_FRONT_PORT = 443
 BYPASS_SSH_PORT = 2222
 BYPASS_SSH_USER = "ubuntu"
@@ -28,8 +30,8 @@ def is_grpc_server(server: dict) -> bool:
 
 
 def grpc_service_name(server: dict) -> str:
-    sid = "".join(ch for ch in str(server.get("short_id") or "x") if ch.isalnum()).lower()[:16] or "x"
-    return f"edge.v1.S{sid}"
+    """Имя как у обычного gRPC-сервиса. Одинаковое на клиенте и на сервере."""
+    return "edge.v1.FeedService"
 
 
 def bypass_path(server: dict) -> str:
@@ -70,11 +72,15 @@ def build_vless_uri(server: dict, client_uuid: str) -> str:
     port = int(server["server_port"])
     remark = quote(f"{server['country_flag']} {server['country_name']}")
     if is_grpc_server(server):
-        path = quote(bypass_path(server), safe="")
+        pbk = server["public_key"]
+        sid = server["short_id"]
+        sni = BYPASS_FRONT_HOST
+        fp = server.get("fingerprint") or "firefox"
+        service = quote(grpc_service_name(server), safe="")
         return (
             f"vless://{client_uuid}@{BYPASS_FRONT_ADDR}:{BYPASS_FRONT_PORT}"
-            f"?type=xhttp&security=tls&path={path}&host={BYPASS_FRONT_HOST}&mode=packet-up"
-            f"&sni={BYPASS_FRONT_HOST}&fp=firefox&alpn=http/1.1#{remark}"
+            f"?type=grpc&security=reality&pbk={pbk}&fp={fp}"
+            f"&sni={sni}&sid={sid}&serviceName={service}&mode=gun#{remark}"
         )
     if _is_ws_transport(server):
         host = server.get("sni") or ip
@@ -154,6 +160,8 @@ def _is_ws_transport(server: dict) -> bool:
 
 def _build_outbounds(server: dict, client_uuid: str) -> list:
     if is_grpc_server(server):
+        sni = BYPASS_FRONT_HOST
+        fp = server.get("fingerprint") or "firefox"
         proxy_outbound = {
             "tag": "proxy",
             "protocol": "vless",
@@ -164,37 +172,24 @@ def _build_outbounds(server: dict, client_uuid: str) -> list:
                     "users": [{
                         "id": client_uuid,
                         "encryption": "none",
+                        "flow": "",
                     }],
                 }],
             },
             "streamSettings": {
-                "network": "xhttp",
-                "security": "tls",
-                "xhttpSettings": {
-                    "path": bypass_path(server),
-                    "host": BYPASS_FRONT_HOST,
-                    "mode": "packet-up",
-                    "extra": {
-                        "uplinkHTTPMethod": "GET",
-                        "uplinkDataPlacement": "header",
-                        "scMaxEachPostBytes": 16384,
-                        "scMaxBufferedPosts": 30,
-                        "scMinPostsIntervalMs": "5-10",
-                        "xPaddingBytes": "100-1000",
-                        "xmux": {
-                            "maxConnections": 2,
-                            "cMaxReuseTimes": 0,
-                            "hKeepAlivePeriod": 0,
-                            "hMaxRequestTimes": "600-900",
-                            "hMaxReusableSecs": "1800-3000",
-                            "maxConcurrency": 0,
-                        },
-                    },
+                "network": "grpc",
+                "security": "reality",
+                "grpcSettings": {
+                    "authority": "",
+                    "serviceName": grpc_service_name(server),
+                    "multiMode": False,
                 },
-                "tlsSettings": {
-                    "serverName": BYPASS_FRONT_HOST,
-                    "fingerprint": "firefox",
-                    "alpn": ["http/1.1"],
+                "realitySettings": {
+                    "fingerprint": fp,
+                    "publicKey": server["public_key"],
+                    "serverName": sni,
+                    "shortId": server["short_id"],
+                    "spiderX": "/",
                 },
                 "sockopt": {
                     "tcpKeepAliveIdle": 30,

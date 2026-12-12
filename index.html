@@ -418,14 +418,9 @@
         <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px" id="grantDevicesPresets">
           <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="1" disabled>1</button>
           <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="2" disabled>2</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="3" disabled>3</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="4" disabled>4</button>
           <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="5" disabled>5</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="6" disabled>6</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="7" disabled>7</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="8" disabled>8</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="9" disabled>9</button>
           <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="10" disabled>10</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="20" disabled>20</button>
         </div>
         <input type="number" class="input mono" id="grantDevices" min="1" max="999" value="1" disabled placeholder="Число устройств">
         <div class="help" style="margin-top:6px">Срок не изменится, только лимит. Можно любое число.</div>
@@ -437,15 +432,14 @@
           <b>Продлить срок</b>
         </label>
         <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px">
-          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="30">1 мес</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="60">2 мес</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="90">3 мес</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="120">4 мес</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="150">5 мес</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="180">6 мес</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="7">7д</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="30">30д</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="90">90д</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="180">180д</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="365">365д</button>
         </div>
         <input type="number" class="input mono" id="grantDays" min="1" max="9999" value="30" placeholder="Число дней">
-        <div class="help" style="margin-top:6px">Бонусные дни применятся автоматически. 1 месяц здесь — 30 дней, 6 месяцев — 180 дней.</div>
+        <div class="help" style="margin-top:6px">Бонусные дни применятся автоматически.</div>
       </div>
     </div>
     <div class="modal-foot">

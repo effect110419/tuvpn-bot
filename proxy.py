@@ -753,34 +753,39 @@ def _bypass_label(name: str, enabled: bool) -> str:
 
 
 def rewrite_inbound_for_profile(stream: dict, settings: dict, server: dict, profile: str):
-    """Меняет транспорт инбаунда: обычный TCP+Vision или XHTTP для глушилок.
-    Клиенты остаются, Reality-блок не стираем — он нужен для возврата."""
+    """Обычный режим — TCP+Vision. Обход — gRPC+Reality без Vision, как у рабочих конфигов."""
     if profile not in ("normal", "bypass"):
         raise ValueError("profile: normal или bypass")
     if stream.get("security") != "reality" and "realitySettings" not in stream:
         raise ValueError("на сервере не Reality, переключить нельзя")
     clients = settings.get("clients") or []
-    bypass = profile == "bypass"
-    if bypass:
-        # TLS снимает релей со своим сертификатом. Здесь только голый gRPC,
-        # Reality-настройки не удаляем: они нужны, чтобы вернуть обычный режим.
-        from subscription_generator import bypass_path
-        stream["network"] = "xhttp"
-        stream["security"] = "none"
+    stream.pop("xhttpSettings", None)
+    if profile == "bypass":
+        from subscription_generator import (
+            grpc_service_name, BYPASS_FRONT_HOST, BYPASS_REALITY_TARGET,
+        )
+        stream["network"] = "grpc"
+        stream["security"] = "reality"
         stream.pop("tcpSettings", None)
-        stream.pop("grpcSettings", None)
-        stream["xhttpSettings"] = {
-            "path": bypass_path(server),
-            "mode": "packet-up",
+        stream["grpcSettings"] = {
+            "serviceName": grpc_service_name(server),
+            "authority": "",
+            "multiMode": False,
         }
+        reality = stream.setdefault("realitySettings", {})
+        reality["serverNames"] = [BYPASS_FRONT_HOST]
+        reality["target"] = BYPASS_REALITY_TARGET
         for client in clients:
             client.pop("flow", None)
     else:
         stream["network"] = "tcp"
         stream["security"] = "reality"
         stream.pop("grpcSettings", None)
-        stream.pop("xhttpSettings", None)
         stream["tcpSettings"] = {"acceptProxyProtocol": False, "header": {"type": "none"}}
+        name = server.get("sni") or "www.microsoft.com"
+        reality = stream.setdefault("realitySettings", {})
+        reality["serverNames"] = [name]
+        reality["target"] = f"{name}:443"
         for client in clients:
             client["flow"] = "xtls-rprx-vision"
     settings["clients"] = clients
@@ -859,24 +864,41 @@ def _render_bypass_snippet(servers) -> str:
 
 
 def sync_bypass_front(servers) -> tuple:
-    """Пишет пути обхода на входной сервер в Яндексе. Клиенты ходят на его IP:443."""
+    """Прозрачно пересылает 443 входного адреса на выходной сервер обхода."""
     import subprocess
+    from urllib.parse import urlparse
     from subscription_generator import (
-        BYPASS_FRONT_ADDR, BYPASS_SSH_PORT, BYPASS_SSH_USER, BYPASS_SSH_KEY,
+        BYPASS_FRONT_IP, BYPASS_SSH_PORT, BYPASS_SSH_USER, BYPASS_SSH_KEY,
     )
-    snippet = _render_bypass_snippet(servers)
-    remote = (
-        "sudo tee /etc/nginx/snippets/bypass.conf >/dev/null"
-        " && sudo nginx -t && sudo systemctl reload nginx"
-    )
+    dest = ""
+    for server in servers:
+        dest = urlparse(server.get("panel_url") or "").hostname or server.get("server_ip") or ""
+    if not dest:
+        remote = (
+            "sudo iptables -t nat -F BYPASS 2>/dev/null || true; echo CLEARED"
+        )
+    else:
+        remote = (
+            "sudo sysctl -w net.ipv4.ip_forward=1 >/dev/null; "
+            "sudo iptables -t nat -N BYPASS 2>/dev/null || sudo iptables -t nat -F BYPASS; "
+            "sudo iptables -t nat -C PREROUTING -j BYPASS 2>/dev/null || sudo iptables -t nat -A PREROUTING -j BYPASS; "
+            f"sudo iptables -t nat -A BYPASS -p tcp --dport 443 -j DNAT --to-destination {dest}:443; "
+            f"sudo iptables -t nat -C POSTROUTING -p tcp -d {dest} --dport 443 -j MASQUERADE 2>/dev/null || "
+            f"sudo iptables -t nat -A POSTROUTING -p tcp -d {dest} --dport 443 -j MASQUERADE; "
+            f"sudo iptables -C FORWARD -p tcp -d {dest} --dport 443 -j ACCEPT 2>/dev/null || "
+            f"sudo iptables -A FORWARD -p tcp -d {dest} --dport 443 -j ACCEPT; "
+            "sudo iptables -C FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || "
+            "sudo iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT; "
+            "echo FORWARDED"
+        )
     proc = subprocess.run(
         [
             "ssh", "-i", BYPASS_SSH_KEY, "-p", str(BYPASS_SSH_PORT),
             "-o", "BatchMode=yes", "-o", "ConnectTimeout=12",
             "-o", "StrictHostKeyChecking=accept-new",
-            f"{BYPASS_SSH_USER}@{BYPASS_FRONT_ADDR}", remote,
+            f"{BYPASS_SSH_USER}@{BYPASS_FRONT_IP}", remote,
         ],
-        input=snippet, capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=30,
     )
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "ssh")[-400:]
@@ -917,6 +939,18 @@ def apply_server_profile(server, profile: str):
     ok, msg = _save_inbound(server, session, url, iid, obj)
     if not ok:
         return False, f"панель не записала изменения: {msg}"
+    for client in st.get("clients") or []:
+        email = client.get("email")
+        if not email:
+            continue
+        try:
+            session.post(
+                f"{url}/panel/api/clients/update/{email}",
+                json={"flow": "" if profile == "bypass" else "xtls-rprx-vision", "enable": True},
+                timeout=15,
+            )
+        except Exception:
+            pass
     try:
         session.post(f"{url}/panel/api/server/restartXrayService", timeout=20)
     except Exception as e:
