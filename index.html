@@ -24,7 +24,7 @@
 <link rel="preload" href="fonts/inter-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/inter-cyrillic-600-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="fonts/fonts.css">
-<link rel="stylesheet" href="styles.css?v=20261211g">
+<link rel="stylesheet" href="styles.css?v=20261212a">
 
 </head>
 <body>
@@ -418,9 +418,14 @@
         <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px" id="grantDevicesPresets">
           <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="1" disabled>1</button>
           <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="2" disabled>2</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="3" disabled>3</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="4" disabled>4</button>
           <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="5" disabled>5</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="6" disabled>6</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="7" disabled>7</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="8" disabled>8</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="9" disabled>9</button>
           <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="10" disabled>10</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-dev-preset" data-val="20" disabled>20</button>
         </div>
         <input type="number" class="input mono" id="grantDevices" min="1" max="999" value="1" disabled placeholder="Число устройств">
         <div class="help" style="margin-top:6px">Срок не изменится, только лимит. Можно любое число.</div>
@@ -432,14 +437,15 @@
           <b>Продлить срок</b>
         </label>
         <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px">
-          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="7">7д</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="30">30д</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="90">90д</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="180">180д</button>
-          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="365">365д</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="30">1 мес</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="60">2 мес</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="90">3 мес</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="120">4 мес</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="150">5 мес</button>
+          <button type="button" class="btn btn-ghost btn-sm grant-days-preset" data-val="180">6 мес</button>
         </div>
         <input type="number" class="input mono" id="grantDays" min="1" max="9999" value="30" placeholder="Число дней">
-        <div class="help" style="margin-top:6px">Бонусные дни применятся автоматически.</div>
+        <div class="help" style="margin-top:6px">Бонусные дни применятся автоматически. 1 месяц здесь — 30 дней, 6 месяцев — 180 дней.</div>
       </div>
     </div>
     <div class="modal-foot">
@@ -562,6 +568,36 @@
     <div class="modal-body">
       <input type="hidden" id="srvId">
 
+      <div id="srvQuick">
+        <div class="field">
+          <label class="label">IP сервера</label>
+          <input id="srvQuickIp" class="input mono" placeholder="89.125.53.210" inputmode="decimal">
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label class="label">Страна</label>
+            <select id="srvQuickCountry" class="select"></select>
+          </div>
+          <div class="field">
+            <label class="label">SSH-порт</label>
+            <input id="srvQuickPort" type="number" class="input mono" value="22">
+          </div>
+        </div>
+        <div class="field">
+          <label class="label">Пароль root</label>
+          <input id="srvQuickPass" type="password" class="input mono" placeholder="пароль от SSH, пользователь root" autocomplete="new-password">
+        </div>
+        <div class="field">
+          <label class="label">Тип</label>
+          <select id="srvQuickProfile" class="select">
+            <option value="normal">Обычный сервер</option>
+          </select>
+          <div class="help">Нужен чистый Ubuntu или Debian, пользователь root и его пароль. Порт SSH обычно 22, TCP 443 должен быть открыт в интернет. Панель, Reality, SNI и действующие подписки ставятся сами. В Happ сервер появится после обновления подписки. Обход глушилок этой кнопкой не включается.</div>
+        </div>
+        <pre id="srvInstallLog" class="mono" hidden style="max-height:180px;overflow:auto;white-space:pre-wrap;font-size:13px;padding:12px;border-radius:10px;background:var(--bg-2)"></pre>
+      </div>
+
+      <div id="srvAdvanced">
       <div class="field-row-3">
         <div class="field">
           <label class="label">Флаг / Страна</label>
@@ -713,6 +749,7 @@
           <span style="font-size: 15px; color:var(--fg-2)">Сервер активен</span>
         </div>
       </div>
+      </div>
     </div>
     <div class="modal-foot modal-foot-spread">
       <button class="btn btn-danger" id="srvDeleteBtn" style="display:none">Удалить</button>
@@ -852,7 +889,7 @@
      ========================================================= -->
 <div class="toast-wrap" id="toastWrap"></div>
 
-<script src="app.js?v=20261211g" defer></script>
+<script src="app.js?v=20261212d" defer></script>
 
 <!-- ===== МОДАЛ РАССЫЛКИ ===== -->
 <div class="modal-bg" id="broadcastModal">
@@ -1157,7 +1194,7 @@
   </div>
 </div>
 
-    <script src="audit_frontend.js?v=20261211g" defer></script>
-    <script src="blocked_frontend.js?v=20261211g" defer></script>
+    <script src="audit_frontend.js?v=20261212a" defer></script>
+    <script src="blocked_frontend.js?v=20261212a" defer></script>
 </body>
 </html>

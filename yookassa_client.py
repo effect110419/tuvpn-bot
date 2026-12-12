@@ -67,6 +67,7 @@ def create_payment(
     promo_type=None,
     promo_value=None,
     bonus_days_from_promo: int = 0,
+    extra_metadata=None,
 ) -> dict:
     """
     Создаёт платёж в ЮКассе.
@@ -88,6 +89,9 @@ def create_payment(
         metadata["promo_type"] = str(promo_type or "")
         metadata["promo_value"] = str(promo_value or "")
         metadata["bonus_days_from_promo"] = str(bonus_days_from_promo or 0)
+    if extra_metadata:
+        for key, value in extra_metadata.items():
+            metadata[str(key)] = str(value)
 
     payment = Payment.create(
         {

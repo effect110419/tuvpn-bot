@@ -3,7 +3,8 @@ import logging
 import uuid
 import json
 import aiohttp
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import html as _html
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.types import (InlineKeyboardMarkup, InlineKeyboardButton,
@@ -60,10 +61,32 @@ def register_user(user_id, username, first_name=None, last_name=None, referrer_i
         logging.error(f"register_user: {e}")
         return False
 
+def _sub_expires_utc(raw):
+    if not raw:
+        return None
+    try:
+        exp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except Exception:
+        return None
+    if exp.tzinfo is not None:
+        exp = exp.astimezone(timezone.utc).replace(tzinfo=None)
+    return exp
+
+
+def _sub_is_live(row) -> bool:
+    if not row or row.get("status") != "active":
+        return False
+    exp = _sub_expires_utc(row.get("expires_at"))
+    return bool(exp and exp > datetime.utcnow())
+
+
 def get_subscription(user_id):
     try:
         r = sb.table("subscriptions").select("*").eq("user_id", user_id).eq("status", "active").execute()
-        return r.data[0] if r.data else None
+        for row in (r.data or []):
+            if _sub_is_live(row):
+                return row
+        return None
     except Exception as e:
         logging.error(f"get_subscription: {e}")
         return None
@@ -362,13 +385,10 @@ async def check_expired():
         _check_expired_running = True
         try:
             r = sb.table("subscriptions").select("*").eq("status", "active").execute()
-            now = datetime.now()
+            now = datetime.utcnow()
             for sub in (r.data or []):
-                try:
-                    expires = datetime.fromisoformat(sub["expires_at"])
-                    if expires.tzinfo is not None:
-                        expires = expires.replace(tzinfo=None)
-                except Exception:
+                expires = _sub_expires_utc(sub.get("expires_at"))
+                if expires is None:
                     continue
 
                 days_left = (expires - now).total_seconds() / 86400
@@ -382,9 +402,13 @@ async def check_expired():
                     client_uuid = user.get("client_uuid") if user else None
                     if client_uuid:
                         try:
-                            await xui_toggle_client(client_uuid, user_id, False, sub.get("devices", 1))
+                            from proxy import get_active_servers, xui_disable_client_on_server
+                            for server in get_active_servers():
+                                await asyncio.to_thread(
+                                    xui_disable_client_on_server, server, client_uuid, False
+                                )
                         except Exception as e:
-                            logging.error(f"xui_toggle_client error: {e}")
+                            logging.error(f"disable expired on servers: {e}")
                     if not sub.get("notified_expired"):
                         sent = await _throttled_notify(
                             user_id,
@@ -517,20 +541,16 @@ async def check_expired():
 # ══════════════════════════════
 # ЦЕНЫ
 # ══════════════════════════════
-PRICES = {
-    1: {"1": 149, "3": 399, "12": 1399},
-    2: {"1": 249, "3": 649, "12": 2299},
-    5: {"1": 599, "3": 1599, "12": 5499},
-}
+from tariffs import (
+    DEVICES, MONTHS, price_rub, price_stars, period_days, month_label, device_label,
+)
 
-# === TG STARS PAYMENT ===
-# Цены в Stars: коэффициент ~0.54 от рубля (т.к. юзер платит ~2₽ за 1⭐)
-PRICES_STARS = {
-    1: {"1": 80,  "3": 215,  "12": 755},
-    2: {"1": 135, "3": 350,  "12": 1240},
-    5: {"1": 325, "3": 865,  "12": 2970},
-}
-DAYS = {"1": 30, "3": 90, "12": 365}
+def _prices_map():
+    return {d: {str(m): price_rub(d, m) for m in MONTHS} for d in DEVICES}
+
+PRICES = _prices_map()
+PRICES_STARS = {d: {str(m): price_stars(d, m) for m in MONTHS} for d in DEVICES}
+DAYS = {str(m): period_days(m) for m in MONTHS}
 
 # === UX BIG PATCH 2026-05 ===
 async def safe_edit(callback, text, kb=None):
@@ -569,7 +589,7 @@ def make_howto_kb():
 def main_menu():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="⚡️ Подключиться", callback_data="connect")],
-        [InlineKeyboardButton(text="🛒 Оформить подписку", callback_data="buy")],
+        [InlineKeyboardButton(text="🛒 Подписка", callback_data="buy")],
         [InlineKeyboardButton(text="👤 Мой профиль", callback_data="profile")],
         [InlineKeyboardButton(text="📋 Как подключиться", callback_data="howto"),
          InlineKeyboardButton(text="🤝 Позвать друга", callback_data="referral")],
@@ -601,7 +621,7 @@ async def start(message: types.Message):
             return
         # Проверим что попытка существует и pending
         try:
-            r = sb.table("admin_login_attempts").select("status,expires_at").eq("login_token", login_token).limit(1).execute()
+            r = sb.table("admin_login_attempts").select("status,expires_at,ip_address,user_agent").eq("login_token", login_token).limit(1).execute()
             if not r.data:
                 await message.answer("❌ Сессия логина не найдена. Откройте админку и попробуйте снова.")
                 return
@@ -617,9 +637,13 @@ async def start(message: types.Message):
             [InlineKeyboardButton(text="✅ Подтвердить вход", callback_data=f"adm_login_confirm:{login_token}")],
             [InlineKeyboardButton(text="❌ Это не я", callback_data=f"adm_login_cancel:{login_token}")],
         ])
+        ip = (r.data[0].get("ip_address") or "неизвестен")
+        ua = (r.data[0].get("user_agent") or "неизвестен")[:180]
         await message.answer(
             "🔐 <b>Вход в админку TuVPN</b>\n\n"
             "Кто-то запросил вход в админ-панель с вашим Telegram ID.\n"
+            f"IP: <code>{_html.escape(str(ip))}</code>\n"
+            f"Браузер: <code>{_html.escape(str(ua))}</code>\n\n"
             "Если это вы — нажмите «Подтвердить вход».\n"
             "Если нет — нажмите «Это не я».",
             reply_markup=kb,
@@ -691,23 +715,29 @@ async def start(message: types.Message):
             return
 
     if is_new and referrer_id and referrer_id != user_id:
+        granted = False
         try:
+            ref_ok = sb.table("users").select("user_id").eq("user_id", referrer_id).limit(1).execute()
+            if not ref_ok.data:
+                raise RuntimeError("referrer not found")
             sb.table("referrals").insert({"referrer_id": referrer_id, "referred_id": user_id}).execute()
             await give_new_user_bonus(user_id, 7)
             await give_referral_bonus(referrer_id, 3, "Друг перешёл по вашей ссылке")
+            granted = True
         except Exception as e:
             logging.error(f"referral processing: {e}")
 
-        await message.answer(
-            f"🎁 <b>Добро пожаловать{', ' + first_name if first_name else ''}!</b>\n\n"
-            f"Ваш друг пригласил вас в <b>TuVPN</b> — мы дарим вам "
-            f"<b>7 дней бесплатного доступа</b> 🚀\n\n"
-            f"✅ Подписка уже активна\n"
-            f"📱 Доступно: 1 устройство\n\n"
-            f"Чтобы начать — нажмите <b>«🔌 Подключиться»</b> в меню ниже.",
-            reply_markup=main_menu()
-        )
-        return
+        if granted:
+            await message.answer(
+                f"🎁 <b>Добро пожаловать{', ' + first_name if first_name else ''}!</b>\n\n"
+                f"Ваш друг пригласил вас в <b>TuVPN</b> — мы дарим вам "
+                f"<b>7 дней бесплатного доступа</b> 🚀\n\n"
+                f"✅ Подписка уже активна\n"
+                f"📱 Доступно: 1 устройство\n\n"
+                f"Чтобы начать — нажмите <b>«🔌 Подключиться»</b> в меню ниже.",
+                reply_markup=main_menu()
+            )
+            return
 
     sub = get_subscription(user_id)
     if sub:
@@ -740,16 +770,15 @@ async def start(message: types.Message):
 
     # === UX BIG PATCH 2026-05 === онбординг новичка за руку + reply-меню
     await message.answer(
-        f"Привет{', ' + first_name if first_name else ''}! 👋\n\n"
-        f"🌊 <b>TuVPN</b> — быстрый и стабильный доступ к любым сайтам и сервисам.\n\n"
-        f"<b>Как начать за 2 минуты:</b>\n"
-        f"1️⃣ Оформи подписку (от 149 ₽/мес)\n"
-        f"2️⃣ Установи приложение и вставь ссылку\n"
-        f"3️⃣ Готово — пользуйся 🚀\n\n"
-        f"🎬 YouTube, Instagram, Telegram — всё открыто\n"
-        f"🔒 Современный незаметный протокол\n"
-        f"💰 Честные цены без переплат\n\n"
-        f"Жми <b>«🛒 Оформить подписку»</b> — это займёт минуту.",
+        f"Привет{', ' + first_name if first_name else ''}! Рады вас видеть.\n\n"
+        f"<b>TuVPN</b> открывает YouTube, Instagram и Telegram спокойно и без лишней возни.\n\n"
+        f"Как начать:\n"
+        f"1️⃣ Оформить подписку — от {price_rub(1, 1)} ₽ в месяц\n"
+        f"2️⃣ Поставить приложение и вставить ссылку\n"
+        f"3️⃣ Пользоваться\n\n"
+        f"В подписку входят все наши серверы, включая обход на время глушения связи.\n"
+        f"Чем длиннее срок, тем выгоднее месяц.\n\n"
+        f"Если готовы — нажмите «Подписка». Если уже с нами — «Подключиться».",
         reply_markup=main_menu()
     )
 
@@ -781,7 +810,7 @@ async def connect(callback: types.CallbackQuery):
                 [InlineKeyboardButton(text="📱 Мои устройства", callback_data="my_devices")],
                 [InlineKeyboardButton(text="➕ Добавить устройства", callback_data="add_devices")],
                 [InlineKeyboardButton(text="📲 Как настроить", callback_data="howto")],
-                [InlineKeyboardButton(text="🔄 Продлить / изменить тариф", callback_data="buy")],
+                [InlineKeyboardButton(text="🔄 Продлить или сменить тариф", callback_data="buy")],
                 [InlineKeyboardButton(text="◀️ Назад", callback_data="back")],
             ])
             text = (
@@ -789,7 +818,7 @@ async def connect(callback: types.CallbackQuery):
                 f"✅ Подписка активна\n"
                 f"📅 До: <b>{exp.strftime('%d.%m.%Y')}</b> (осталось {days_left} дн.)\n"
                 f"📱 Устройств: <b>{devices_count}/{device_limit}</b>\n\n"
-                f"Выберите действие:"
+                f"Ссылка одна на все серверы, включая обход глушилок."
             )
         else:
             kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -817,71 +846,94 @@ async def connect(callback: types.CallbackQuery):
 
 @dp.callback_query(lambda c: c.data == "buy")
 async def buy(callback: types.CallbackQuery):
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔹 1 устройство", callback_data="devices_1")],
-        [InlineKeyboardButton(text="🔹 2 устройства", callback_data="devices_2")],
-        [InlineKeyboardButton(text="🔹 5 устройств", callback_data="devices_5")],
-        [InlineKeyboardButton(text="◀️ Назад", callback_data="back")],
-    ])
-    await safe_edit(callback, "🛒 <b>На сколько устройств нужен VPN?</b>\n\nВыберите количество — цена зависит от него.", kb)
+    rows = []
+    pair = []
+    for months in MONTHS:
+        per = price_rub(2, months) // months
+        label = f"{month_label(months)} · от {per} ₽/мес"
+        if months == 6:
+            label = "🔥 " + label
+        pair.append(InlineKeyboardButton(text=label, callback_data=f"months_{months}"))
+        if len(pair) == 2:
+            rows.append(pair)
+            pair = []
+    if pair:
+        rows.append(pair)
+    rows.append([InlineKeyboardButton(text="◀️ Назад", callback_data="back")])
+    await safe_edit(
+        callback,
+        "🛒 <b>Давайте подберём подписку</b>\n\n"
+        "Сначала срок. Чем он длиннее, тем дешевле выходит каждый месяц.\n"
+        "В подписку входят все серверы, в том числе обход глушилок.\n\n"
+        "Цена «от» на кнопках — для 2 устройств. Точную сумму покажем на следующем шаге.",
+        InlineKeyboardMarkup(inline_keyboard=rows),
+    )
     await callback.answer()
+
+
+@dp.callback_query(lambda c: c.data.startswith("months_"))
+async def choose_devices(callback: types.CallbackQuery):
+    months = int(callback.data.split("_")[1])
+    if months not in MONTHS:
+        await callback.answer("Такого срока нет", show_alert=True)
+        return
+    rows = []
+    pair = []
+    for devices in DEVICES:
+        price = price_rub(devices, months)
+        pair.append(InlineKeyboardButton(
+            text=f"{devices} · {price} ₽",
+            callback_data=f"period_{devices}_{months}",
+        ))
+        if len(pair) == 2:
+            rows.append(pair)
+            pair = []
+    if pair:
+        rows.append(pair)
+    rows.append([InlineKeyboardButton(text="◀️ К выбору срока", callback_data="buy")])
+    await safe_edit(
+        callback,
+        f"📱 <b>{month_label(months)}</b> — сколько устройств подключить?\n\n"
+        "Одно устройство — это телефон, или планшет, или компьютер. "
+        "Лимит будет ровно тем, который выберете.",
+        InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+    await callback.answer()
+
 
 @dp.callback_query(lambda c: c.data.startswith("devices_"))
 async def choose_period(callback: types.CallbackQuery):
-    devices = int(callback.data.split("_")[1])
-    p = PRICES[devices]
-    # Считаем скидки относительно цены за месяц при покупке на 1 мес
-    price_per_month_1 = p["1"]
-    price_per_month_3 = p["3"] / 3
-    price_per_month_12 = p["12"] / 12
-    discount_3 = round((1 - price_per_month_3 / price_per_month_1) * 100)
-    discount_12 = round((1 - price_per_month_12 / price_per_month_1) * 100)
-
-    label_3 = f"📆 3 месяца — {p['3']} ₽"
-    if discount_3 > 0:
-        label_3 += f" (−{discount_3}%)"
-
-    label_12 = f"🏆 1 год — {p['12']} ₽"
-    if discount_12 > 0:
-        label_12 += f" 🔥 −{discount_12}%"
-
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"🗓 1 месяц — {p['1']} ₽", callback_data=f"period_{devices}_1")],
-        [InlineKeyboardButton(text=label_3, callback_data=f"period_{devices}_3")],
-        [InlineKeyboardButton(text=label_12, callback_data=f"period_{devices}_12")],
-        [InlineKeyboardButton(text="◀️ Назад", callback_data="buy")],
-    ])
-    await safe_edit(
-        callback,
-        f"🌊 <b>Оформление подписки TuVPN</b>\n\n"
-        f"🔹 Устройств: <b>{devices}</b>\n"
-        f"Выберите период — чем дольше, тем выгоднее:",
-        kb
-    )
-    await callback.answer()
+    # Старые кнопки из прошлых сообщений: сразу открываем выбор срока.
+    await buy(callback)
 
 @dp.callback_query(lambda c: c.data.startswith("period_"))
 async def choose_payment(callback: types.CallbackQuery):
     parts = callback.data.split("_")
     devices = int(parts[1])
     months = parts[2]
+    if devices not in PRICES or months not in PRICES[devices]:
+        await callback.answer("Этот тариф больше не действует. Откройте покупку заново.", show_alert=True)
+        return
     price = PRICES[devices][months]
     days = DAYS[months]
-    months_label = {"1": "1 месяц", "3": "3 месяца", "12": "1 год"}[months]
-    # === TG STARS PAYMENT ===
+    months_label = month_label(months)
     stars_price = PRICES_STARS[devices][months]
+    per_month = round(price / int(months))
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💳 Банковская карта РФ", callback_data=f"pay_card_{devices}_{months}")],
-        [InlineKeyboardButton(text=f"⭐ Telegram Stars — {stars_price}⭐", callback_data=f"pay_stars_{devices}_{months}")],
-        [InlineKeyboardButton(text="◀️ Назад", callback_data=f"devices_{devices}")],
+        [InlineKeyboardButton(text=f"💳 Картой · {price} ₽", callback_data=f"pay_card_{devices}_{months}")],
+        [InlineKeyboardButton(text=f"⭐ Звёздами · {stars_price}", callback_data=f"pay_stars_{devices}_{months}")],
+        [InlineKeyboardButton(text="◀️ К устройствам", callback_data=f"months_{months}")],
     ])
-    await callback.message.answer(
-        f"📋 Оплата подписки\n\n"
-        f"📦 {months_label} / {devices} уст. / {price} ₽ / {days} дней\n\n"
-        f"Выберите способ оплаты:\n\n"
-        f"<i>💡 Оплата Stars работает только в мобильном Telegram (iOS, Android) и Desktop. В Telegram Web — недоступна.</i>",
-        reply_markup=kb,
-        parse_mode="HTML"
+    await safe_edit(
+        callback,
+        f"✨ <b>Почти готово</b>\n\n"
+        f"{month_label(months)}, {device_label(devices)}\n"
+        f"Это <b>{days} дней</b> и лимит ровно на <b>{devices}</b> "
+        f"{'устройство' if devices == 1 else 'устройств' if devices >= 5 else 'устройства'}.\n"
+        f"В месяц выходит около <b>{per_month} ₽</b>.\n\n"
+        f"Как удобнее оплатить?\n"
+        f"<i>Звёзды работают в Telegram на телефоне и в приложении для компьютера. В браузерной версии их нет.</i>",
+        kb,
     )
     await callback.answer()
 
@@ -890,8 +942,11 @@ async def pay_card(callback: types.CallbackQuery, state: FSMContext):
     parts = callback.data.split("_")
     devices = int(parts[2])
     months = parts[3]
+    if devices not in PRICES or months not in PRICES[devices]:
+        await callback.answer("Этот тариф больше не действует. Откройте покупку заново.", show_alert=True)
+        return
     price = PRICES[devices][months]
-    months_label = {"1": "1 месяц", "3": "3 месяца", "12": "1 год"}[months]
+    months_label = month_label(months)
 
     # Сохраняем выбор пользователя
     await state.update_data(devices=devices, months=months, price=price, months_label=months_label)
@@ -917,7 +972,7 @@ async def pay_card(callback: types.CallbackQuery, state: FSMContext):
         return
 
     current_devices = sub.get("devices", 1)
-    days_in_period = {"1": 30, "3": 90, "12": 365}[months]
+    days_in_period = DAYS[months]
 
     # Сценарий: тот же тариф по устройствам
     if current_devices == devices:
@@ -1101,10 +1156,13 @@ async def pay_stars(callback: types.CallbackQuery, state: FSMContext):
     parts = callback.data.split("_")
     devices = int(parts[2])
     months = parts[3]
+    if devices not in PRICES_STARS or months not in PRICES_STARS[devices]:
+        await callback.answer("Этот тариф больше не действует. Откройте покупку заново.", show_alert=True)
+        return
     stars_amount = PRICES_STARS[devices][months]
     rub_price = PRICES[devices][months]
     days = DAYS[months]
-    months_label = {"1": "1 месяц", "3": "3 месяца", "12": "1 год"}[months]
+    months_label = month_label(months)
 
     # payload — в нём передадим user_id + параметры подписки
     user_id = callback.from_user.id
@@ -1134,6 +1192,13 @@ async def pay_stars(callback: types.CallbackQuery, state: FSMContext):
 async def process_pre_checkout(pre_q: types.PreCheckoutQuery):
     """Telegram обязательно запрашивает подтверждение готовности до списания звёзд."""
     try:
+        parts = (pre_q.invoice_payload or "").split(":")
+        devices = int(parts[2])
+        months = parts[3]
+        expected = PRICES_STARS[devices][months]
+        if pre_q.currency != "XTR" or int(pre_q.total_amount) != int(expected):
+            await bot.answer_pre_checkout_query(pre_q.id, ok=False, error_message="Счёт не совпадает с тарифом, оформите заново")
+            return
         await bot.answer_pre_checkout_query(pre_q.id, ok=True)
     except Exception as e:
         logging.error(f"pre_checkout failed: {e}")
@@ -1167,15 +1232,22 @@ async def process_successful_payment(message: types.Message):
         return
 
     stars_amount = sp.total_amount  # уже в Stars (XTR)
-    months_label = {"1": "1 месяц", "3": "3 месяца", "12": "1 год"}[months]
+    expected_stars = PRICES_STARS.get(devices, {}).get(months)
+    if expected_stars is None or int(stars_amount) != int(expected_stars):
+        logging.error(f"Stars amount mismatch: paid={stars_amount} expected={expected_stars} payload={sp.invoice_payload}")
+        await message.answer("⚠ Платёж получен, но сумма не совпала с тарифом. Свяжитесь с поддержкой.")
+        return
+    months_label = month_label(months)
     charge_id = sp.telegram_payment_charge_id or sp.provider_payment_charge_id
 
     if charge_id:
         try:
-            dup = sb.table("payments").select("id").eq("provider_payment_id", charge_id).limit(1).execute()
+            dup = sb.table("payments").select("id,metadata").eq("provider_payment_id", charge_id).limit(1).execute()
             if dup.data:
-                logging.info(f"Stars payment {charge_id} уже обработан — повторное уведомление не шлём")
-                return
+                meta = dup.data[0].get("metadata") or {}
+                if isinstance(meta, dict) and meta.get("fulfilled"):
+                    logging.info(f"Stars payment {charge_id} уже обработан — повторное уведомление не шлём")
+                    return
         except Exception as e:
             logging.error(f"Stars idempotency check failed: {e}")
 
@@ -1204,10 +1276,24 @@ async def process_successful_payment(message: types.Message):
         from proxy import issue_subscription as _issue
         result = await asyncio.to_thread(_issue, user_id, devices, days)
         logging.info(f"Stars issue_subscription for {user_id}: {result}")
+        if not result.get("success"):
+            raise RuntimeError(result)
     except Exception as e:
         logging.error(f"Stars issue_subscription failed: {e}")
         await message.answer("⚠ Оплата прошла, но не удалось активировать подписку. Свяжитесь с @TuVPNSupport_bot")
         return
+    if charge_id:
+        try:
+            sb.table("payments").update({
+                "status": "succeeded",
+                "metadata": {
+                    "stars": stars_amount,
+                    "telegram_payment_charge_id": sp.telegram_payment_charge_id,
+                    "fulfilled": True,
+                },
+            }).eq("provider_payment_id", charge_id).execute()
+        except Exception as e:
+            logging.error(f"Stars fulfilled flag failed: {e}")
 
     # Уведомляем юзера
     try:
@@ -1236,7 +1322,7 @@ async def process_successful_payment(message: types.Message):
     admin_text = (
         f"💰 <b>Новая оплата (Stars)!</b>\n\n"
         f"👤 user_id: <code>{user_id}</code>\n"
-        f"👤 Имя: {first_name}\n"
+        f"👤 Имя: {_html.escape(first_name)}\n"
         f"{username_line}"
         f"📦 {months_label}, {devices} уст.\n"
         f"💫 Сумма: <b>{stars_amount}⭐</b>\n"
@@ -2022,7 +2108,7 @@ async def profile(callback: types.CallbackQuery):
     
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="⚡️ Подключиться", callback_data="connect")],
-        [InlineKeyboardButton(text="🛒 Оформить подписку", callback_data="buy")],
+        [InlineKeyboardButton(text="🛒 Подписка", callback_data="buy")],
         [InlineKeyboardButton(text="🤝 Пригласить друга", callback_data="referral")],
         [InlineKeyboardButton(text="◀️ Назад", callback_data="back")],
     ])

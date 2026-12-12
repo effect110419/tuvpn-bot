@@ -9,6 +9,7 @@ TuVPN — Server Installer
 """
 import os
 import re
+import shlex
 import time
 import json
 import uuid
@@ -29,6 +30,12 @@ requests.packages.urllib3.disable_warnings()
 # ────────────────────────────────────────────────────────────────────────────
 # Константы
 # ────────────────────────────────────────────────────────────────────────────
+
+# APP не открывает исходящий 22. Релей открывает — установка идёт через него.
+RELAY_IP = "89.127.208.203"
+RELAY_PORT = 2222
+RELAY_USER = "root"
+RELAY_KEY = "/root/.ssh/id_ed25519"
 
 REALITY_TARGET_CANDIDATES = [
     "chat.deepseek.com",
@@ -67,6 +74,18 @@ def gen_random_string(length: int = 18, alphabet: Optional[str] = None) -> str:
     if alphabet is None:
         alphabet = string.ascii_letters + string.digits
     return ''.join(secrets.choice(alphabet) for _ in range(length))
+
+
+def _encrypt_panel_password(raw: str) -> str:
+    """Тот же Fernet, что proxy.encrypt_panel_password. Импорт proxy отсюда зациклился бы."""
+    try:
+        from cryptography.fernet import Fernet
+        key = os.environ.get("PANEL_ENCRYPTION_KEY", "").strip()
+        if key and raw and not str(raw).startswith("gAAAAA"):
+            return Fernet(key.encode()).encrypt(str(raw).encode()).decode()
+    except Exception:
+        pass
+    return raw
 
 
 def gen_random_port() -> int:
@@ -158,23 +177,46 @@ class ServerInstaller:
 
     # ────────── SSH-команды ──────────
 
-    def _ssh_connect(self):
-        ip = self.state["server_ip"]
-        port = self.state.get("ssh_port") or 22
-        self._log(f"Подключение к {ip}:{port}...")
+    def _connect_password(self, ip, port, sock=None):
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         client.connect(
             hostname=ip,
-            port=port,
+            port=int(port),
             username="root",
             password=self.ssh_password,
-            timeout=15,
-            banner_timeout=15,
-            auth_timeout=15,
+            timeout=20,
+            banner_timeout=25,
+            auth_timeout=20,
+            sock=sock,
         )
-        self.ssh = client
-        self._log("✓ SSH-соединение установлено")
+        return client
+
+    def _ssh_connect(self):
+        ip = self.state["server_ip"]
+        port = int(self.state.get("ssh_port") or 22)
+        self._log(f"Подключение к {ip}:{port}...")
+        try:
+            self.ssh = self._connect_password(ip, port)
+            self._log("✓ SSH напрямую")
+            return
+        except paramiko.AuthenticationException:
+            raise
+        except Exception as e:
+            self._log(f"Напрямую не вышло ({type(e).__name__}). Подключаюсь через релей.")
+        if not os.path.exists(RELAY_KEY):
+            raise RuntimeError("Прямой SSH недоступен, а ключ релея на APP не найден")
+        jump = paramiko.SSHClient()
+        jump.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        pkey = paramiko.Ed25519Key.from_private_key_file(RELAY_KEY)
+        jump.connect(
+            RELAY_IP, port=RELAY_PORT, username=RELAY_USER, pkey=pkey,
+            timeout=15, banner_timeout=20, auth_timeout=15,
+        )
+        self._jump = jump
+        chan = jump.get_transport().open_channel("direct-tcpip", (ip, port), ("127.0.0.1", 0))
+        self.ssh = self._connect_password(ip, port, sock=chan)
+        self._log("✓ SSH через релей")
 
     def _ssh_run(self, cmd: str, timeout: int = 120, check: bool = True) -> tuple:
         """Выполняет команду по SSH. Возвращает (rc, stdout, stderr)."""
@@ -245,8 +287,9 @@ class ServerInstaller:
             rc, out, _ = self._ssh_run("which x-ui 2>/dev/null && systemctl is-active x-ui 2>/dev/null", check=False)
             xui_already_installed = (rc == 0 and "active" in out)
 
+            self._ensure_panel_credentials()
             if xui_already_installed:
-                self._log("✓ 3X-UI уже установлен — пропускаем установку")
+                self._log("✓ 3X-UI уже установлен — ставим свои логин, пароль и порт")
             else:
                 self._set_step("install_xui")
                 self._install_xui()
@@ -264,12 +307,12 @@ class ServerInstaller:
             available = self._check_reality_targets()
             self._update_state(available_targets=available)
 
-            # Если уже выбран ранее — продолжаем; если нет — ждём
+            # Target выбираем сами: админ вводит только IP и пароль.
             if not self.state.get("selected_target"):
-                self._set_step("awaiting_target")
-                self._update_state(status="awaiting_target")
-                self._log(f"⏸ Ожидание выбора target от админа. Доступно: {len(available)} вариантов")
-                return  # выходим, продолжим когда админ выберет
+                host = self._pick_reality_target(available)
+                self._update_state(selected_target=host)
+                self.state["selected_target"] = host
+                self._log(f"Target выбран автоматически: {host}")
 
             # 10. Применение target
             self._set_step("apply_target")
@@ -294,7 +337,9 @@ class ServerInstaller:
 
         except paramiko.AuthenticationException:
             self._fail("Неверный SSH-пароль")
-        except (paramiko.SSHException, socket.timeout, socket.error) as e:
+        except paramiko.SSHException as e:
+            self._fail(f"SSH-ошибка: {e}")
+        except (TimeoutError, ConnectionError) as e:
             self._fail(f"SSH-ошибка: {e}")
         except Exception as e:
             import traceback
@@ -308,41 +353,61 @@ class ServerInstaller:
                 except Exception:
                     pass
                 self.ssh = None
+            jump = getattr(self, "_jump", None)
+            if jump:
+                try:
+                    jump.close()
+                except Exception:
+                    pass
+                self._jump = None
 
     # ────────── шаги ──────────
 
+    def _ensure_panel_credentials(self):
+        """Логин, пароль, порт и путь панели. Без них настройка пишет None в URL."""
+        port = self.state.get("panel_port")
+        login = self.state.get("panel_login")
+        password = self.state.get("panel_password")
+        base_path = self.state.get("panel_base_path")
+        if port and login and password and base_path:
+            return
+        port = gen_random_port()
+        login = gen_random_string(10)
+        password = gen_random_string(20)
+        base_path = gen_random_string(18)
+        self._update_state(
+            panel_port=port,
+            panel_login=login,
+            panel_password=password,
+            panel_base_path=base_path,
+        )
+        self._log(f"Креды панели сгенерированы (порт {port})")
+
     def _install_xui(self):
         """Устанавливает 3X-UI с предзаданными параметрами."""
-        # Генерируем креды если их ещё нет
-        if not self.state.get("panel_port"):
-            port = gen_random_port()
-            login = gen_random_string(10)
-            password = gen_random_string(20)
-            base_path = gen_random_string(18)
-            self._update_state(
-                panel_port=port,
-                panel_login=login,
-                panel_password=password,
-                panel_base_path=base_path,
-            )
-        else:
-            port = self.state["panel_port"]
-            login = self.state["panel_login"]
-            password = self.state["panel_password"]
-            base_path = self.state["panel_base_path"]
-
-        self._log(f"Креды панели сгенерированы (порт {port})")
+        self._ensure_panel_credentials()
+        port = int(self.state["panel_port"])
+        login = self.state["panel_login"]
+        password = self.state["panel_password"]
+        base_path = self.state["panel_base_path"]
 
         # Установочный скрипт 3X-UI принимает параметры через переменные среды
         # или через автоматизированный ввод. Используем подход с автоматизированными ответами.
+        # Актуальный install.sh сам включает неинтерактивный режим, если stdin не терминал.
+        # Старые ответы «y/login/port» он больше не читает — только переменные XUI_*.
         install_cmd = (
-            "export DEBIAN_FRONTEND=noninteractive && "
-            "cd /tmp && "
+            "export DEBIAN_FRONTEND=noninteractive "
+            "XUI_NONINTERACTIVE=1 "
+            "XUI_DB_TYPE=sqlite "
+            "XUI_SSL_MODE=none "
+            f"XUI_USERNAME={shlex.quote(login)} "
+            f"XUI_PASSWORD={shlex.quote(password)} "
+            f"XUI_PANEL_PORT={int(port)} "
+            f"XUI_WEB_BASE_PATH={shlex.quote(base_path)} "
+            "&& cd /tmp && "
             "wget -q -O /tmp/x-ui-install.sh https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh && "
             "chmod +x /tmp/x-ui-install.sh && "
-            # Отвечаем на интерактивные вопросы: y, login, password, port, base_path, 4 (skip SSL — настроим через nginx позже или через панель отдельно)
-            # 4 = Skip SSL, мы пока без сертификата
-            f"echo 'y\\n{login}\\n{password}\\n{port}\\n{base_path}\\n4' | bash /tmp/x-ui-install.sh"
+            "bash /tmp/x-ui-install.sh"
         )
         self._log("Запускаю установочный скрипт 3X-UI...")
         rc, out, err = self._ssh_run(install_cmd, timeout=600, check=False)
@@ -354,19 +419,51 @@ class ServerInstaller:
         self._ssh_run(f"ufw allow {port}/tcp", check=False)
 
     def _configure_panel(self):
-        """Применяет креды через x-ui CLI (на случай если установщик не принял их)."""
-        port = self.state["panel_port"]
-        login = self.state["panel_login"]
-        password = self.state["panel_password"]
-        base_path = self.state["panel_base_path"]
+        """Применяет креды через x-ui CLI и сверяет, что панель их приняла."""
+        self._ensure_panel_credentials()
+        port = int(self.state["panel_port"])
+        login = str(self.state["panel_login"])
+        password = str(self.state["panel_password"])
+        base_path = str(self.state["panel_base_path"]).strip("/")
+        if not (1 <= port <= 65535) or not login or not password or not base_path:
+            raise RuntimeError("Креды панели пустые, настройку останавливаю")
 
-        # На свежеустановленном 3X-UI CLI поддерживает все эти настройки
-        self._ssh_run(f"/usr/local/x-ui/x-ui setting -port {port}", check=False)
-        self._ssh_run(f"/usr/local/x-ui/x-ui setting -username {login}", check=False)
-        self._ssh_run(f"/usr/local/x-ui/x-ui setting -password {password}", check=False)
-        self._ssh_run(f"/usr/local/x-ui/x-ui setting -webBasePath {base_path}", check=False)
-        self._ssh_run("systemctl restart x-ui", check=False)
+        # /usr/bin/x-ui — это меню. Настройки принимает только бинарник панели.
+        xui = "/usr/local/x-ui/x-ui"
+        self._ssh_run(f"test -x {xui}")
+        self._ssh_run(
+            f"{xui} setting -username {shlex.quote(login)} -password {shlex.quote(password)} "
+            f"-port {port} -webBasePath {shlex.quote(base_path)}"
+        )
+        self._ssh_run("systemctl restart x-ui")
         time.sleep(3)
+        _rc, show, show_err = self._ssh_run(f"{xui} setting -show true", check=False)
+        blob = f"{show}\n{show_err}"
+        got_port = None
+        got_path = None
+        for raw in blob.splitlines():
+            line = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
+            if line.lower().startswith("port:"):
+                got_port = line.split(":", 1)[1].strip()
+            elif line.lower().startswith("webbasepath:"):
+                got_path = line.split(":", 1)[1].strip().strip("/")
+        if str(got_port) != str(port) or got_path != base_path:
+            _rc2, db_out, _ = self._ssh_run(
+                "sqlite3 /etc/x-ui/x-ui.db \"SELECT key || '=' || value FROM settings "
+                "WHERE key IN ('webPort','webBasePath');\"",
+                check=False,
+            )
+            for row in (db_out or "").splitlines():
+                if row.startswith("webPort="):
+                    got_port = row.split("=", 1)[1].strip()
+                elif row.startswith("webBasePath="):
+                    got_path = row.split("=", 1)[1].strip().strip("/")
+        if str(got_port) != str(port) or got_path != base_path:
+            sample = " | ".join(blob.splitlines()[:8])[:300]
+            raise RuntimeError(
+                f"Панель не приняла настройки: port={got_port}, path={got_path}. Ответ: {sample}"
+            )
+        self._ssh_run(f"ufw allow {port}/tcp", check=False)
         self._log(f"✓ Креды панели применены (port={port}, base_path=/{base_path}/)")
 
     def _create_inbound(self):
@@ -382,27 +479,8 @@ class ServerInstaller:
         # Логин (без HTTPS — Skip SSL вариант)
         session = self._xui_login(panel_url, login, password)
 
-        # Генерируем уникальные Reality-ключи для этого сервера (если ещё нет)
-        if not self.state.get("public_key"):
-            # Просим 3X-UI сгенерировать пару X25519 ключей
-            r = session.post(f"{panel_url}/server/getNewX25519Cert", timeout=15)
-            data = r.json()
-            if not data.get("success"):
-                raise RuntimeError(f"Не удалось получить X25519 ключи: {data}")
-            keys = data["obj"]
-            pub_key = keys["publicKey"]
-            priv_key = keys["privateKey"]
-            short_id = secrets.token_hex(8)
-            self._update_state(
-                public_key=pub_key,
-                private_key=priv_key,
-                short_id=short_id,
-            )
-            self._log(f"✓ Сгенерированы Reality ключи (shortId={short_id})")
-        else:
-            pub_key = self.state["public_key"]
-            priv_key = self.state["private_key"]
-            short_id = self.state["short_id"]
+        # Ключи Reality считаем сами. У панели этот метод только GET, POST даёт пустой ответ.
+        pub_key, priv_key, short_id = self._reality_keys()
 
         # Placeholder host для target — потом заменим
         placeholder_host = "w" + "w" + "w" + "." + "b" + "i" + "n" + "g" + "." + "c" + "o" + "m"
@@ -414,7 +492,39 @@ class ServerInstaller:
             "encryption": "none",
             "fallbacks": [],
         }
-        stream_settings = {
+        bypass = self._is_bypass()
+        if bypass:
+            from subscription_generator import grpc_service_name
+            service_name = grpc_service_name({"short_id": short_id})
+            stream_settings = {
+                "network": "grpc",
+                "security": "reality",
+                "externalProxy": [],
+                "realitySettings": {
+                    "show": False,
+                    "xver": 0,
+                    "target": placeholder_host + ":443",
+                    "serverNames": [placeholder_host],
+                    "privateKey": priv_key,
+                    "minClientVer": "",
+                    "maxClientVer": "",
+                    "maxTimediff": 0,
+                    "shortIds": [short_id],
+                    "settings": {
+                        "publicKey": pub_key,
+                        "fingerprint": "firefox",
+                        "serverName": "",
+                        "spiderX": "/",
+                    },
+                },
+                "grpcSettings": {
+                    "serviceName": service_name,
+                    "authority": "",
+                    "multiMode": False,
+                },
+            }
+        else:
+            stream_settings = {
             "network": "tcp",
             "security": "reality",
             "externalProxy": [],
@@ -430,7 +540,7 @@ class ServerInstaller:
                 "shortIds": [short_id],
                 "settings": {
                     "publicKey": pub_key,
-                    "fingerprint": "chrome",
+                    "fingerprint": "firefox",
                     "serverName": "",
                     "spiderX": "/",
                 },
@@ -461,10 +571,36 @@ class ServerInstaller:
             "down": 0,
             "listen": "",
         }
+        existing = None
+        listed = session.get(f"{panel_url}/panel/api/inbounds/list", timeout=10)
+        for ib in (listed.json().get("obj") or []):
+            if ib.get("port") == 443 and ib.get("protocol") == "vless":
+                existing = ib
+                break
+        if existing:
+            existing["enable"] = True
+            existing["streamSettings"] = payload["streamSettings"]
+            existing["sniffing"] = payload["sniffing"]
+            r = session.post(f"{panel_url}/panel/api/inbounds/update/{existing['id']}", json=existing, timeout=20)
+            try:
+                data = r.json()
+            except Exception:
+                data = {}
+            if not data.get("success"):
+                raise RuntimeError(f"updateInbound failed: {data or r.text[:200]}")
+            try:
+                session.post(f"{panel_url}/panel/api/server/restartXrayService", timeout=20)
+            except Exception as e:
+                self._log(f"Рестарт xray не подтверждён: {e}")
+            self._log(f"✓ Inbound на 443 уже был, перезаписал Reality (id={existing['id']})")
+            return
         r = session.post(f"{panel_url}/panel/api/inbounds/add", json=payload, timeout=20)
-        data = r.json()
+        try:
+            data = r.json()
+        except Exception:
+            data = {}
         if not data.get("success"):
-            raise RuntimeError(f"addInbound failed: {data}")
+            raise RuntimeError(f"addInbound failed: {data or r.text[:200]}")
 
         # Получаем ID созданного inbound
         r2 = session.get(f"{panel_url}/panel/api/inbounds/list", timeout=10)
@@ -477,43 +613,89 @@ class ServerInstaller:
         if not inbound_id:
             raise RuntimeError("Не удалось найти созданный inbound")
 
-        self._update_state(panel_port=port)  # уже был, но обновим updated_at
-        # Сохраняем inbound_id для дальнейшей работы через временное поле
-        # (у нас в server_installations есть selected_target — отдельный, но для inbound_id колонки нет)
-        # Будем брать его динамически из 3X-UI на следующих шагах.
+        self._update_state(panel_port=port)
         self._log(f"✓ Inbound создан (id={inbound_id})")
+        try:
+            session.post(f"{panel_url}/panel/api/server/restartXrayService", timeout=20)
+        except Exception as e:
+            self._log(f"Рестарт xray не подтверждён: {e}")
+
+    def _reality_keys(self):
+        """Пара X25519 в формате Xray: raw url-safe base64 без padding."""
+        pub = self.state.get("public_key")
+        priv = self.state.get("private_key")
+        sid = self.state.get("short_id")
+        if pub and priv and sid:
+            return pub, priv, sid
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+        key = X25519PrivateKey.generate()
+        raw_priv = key.private_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PrivateFormat.Raw,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        raw_pub = key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        pub = base64.urlsafe_b64encode(raw_pub).decode().rstrip("=")
+        priv = base64.urlsafe_b64encode(raw_priv).decode().rstrip("=")
+        sid = secrets.token_hex(8)
+        self._update_state(public_key=pub, private_key=priv, short_id=sid)
+        self._log(f"✓ Сгенерированы Reality ключи (shortId={sid})")
+        return pub, priv, sid
 
     def _xui_login(self, panel_url: str, login: str, password: str) -> requests.Session:
-        """Логин в 3X-UI с поддержкой CSRF."""
+        """Логин в 3X-UI. После входа CSRF берётся заново: старый токен со страницы логина даёт 403."""
         session = requests.Session()
         session.verify = False
-        csrf = None
-        try:
-            get_resp = session.get(f"{panel_url}/", timeout=10, headers={
-                "User-Agent": "Mozilla/5.0"
-            })
-            if get_resp.status_code == 200:
-                m = re.search(r'name="csrf-token"\s+content="([^"]+)"', get_resp.text)
-                if m:
-                    csrf = m.group(1)
-        except Exception:
-            pass
-
-        headers = {
+        origin = panel_url.split("/", 3)[0] + "//" + panel_url.split("/", 3)[2]
+        session.headers.update({
             "User-Agent": "Mozilla/5.0",
             "Referer": f"{panel_url}/",
-        }
-        if csrf:
-            headers["X-CSRF-Token"] = csrf
-        session.headers.update(headers)
+            "Origin": origin,
+        })
 
-        if csrf:
-            r = session.post(f"{panel_url}/login", data={"username": login, "password": password}, timeout=15)
+        def csrf_from(text):
+            m = re.search(r'name="csrf-token"\s+content="([^"]+)"', text or "")
+            return m.group(1) if m else None
+
+        token = None
+        try:
+            page = session.get(f"{panel_url}/", timeout=10)
+            token = csrf_from(page.text)
+        except Exception:
+            pass
+        if token:
+            session.headers["X-CSRF-Token"] = token
+        creds = {"username": login, "password": password}
+        last = None
+        for send in ("form", "json"):
+            if send == "form":
+                last = session.post(f"{panel_url}/login", data=creds, timeout=15)
+            else:
+                last = session.post(f"{panel_url}/login", json=creds, timeout=15)
+            try:
+                ok = last.status_code == 200 and last.json().get("success")
+            except Exception:
+                ok = False
+            if ok:
+                break
         else:
-            r = session.post(f"{panel_url}/login", json={"username": login, "password": password}, timeout=15)
-        if r.status_code == 200 and r.json().get("success"):
-            return session
-        raise RuntimeError(f"3X-UI login failed: HTTP {r.status_code}, body={r.text[:200]}")
+            raise RuntimeError(f"3X-UI login failed: HTTP {last.status_code}, body={(last.text or '')[:200]}")
+
+        try:
+            page = session.get(f"{panel_url}/", timeout=10)
+            fresh = csrf_from(page.text)
+            if fresh:
+                session.headers["X-CSRF-Token"] = fresh
+        except Exception:
+            pass
+        for cookie in session.cookies:
+            if "csrf" in cookie.name.lower() and cookie.value:
+                session.headers["X-CSRF-Token"] = cookie.value
+        return session
 
     def _check_reality_targets(self) -> List[Dict]:
         """С удалённого сервера через SSH проверяет какие домены отдают TLS."""
@@ -547,6 +729,21 @@ class ServerInstaller:
         results.sort(key=lambda x: x["latency_ms"])
         self._log(f"✓ Найдено доступных target: {len(results)}")
         return results
+
+    def _is_bypass(self) -> bool:
+        return (self.state.get("code_slug") or "").startswith("by-")
+
+    def _pick_reality_target(self, available: List[Dict]) -> str:
+        """Для обхода сначала сайты с HTTP/2 — gRPC Reality иначе не стыкуется."""
+        preferred = ["www.microsoft.com", "www.cloudflare.com", "www.icloud.com", "addons.mozilla.org"]
+        hosts = {item["host"]: item for item in available}
+        if self._is_bypass():
+            for host in preferred:
+                if host in hosts:
+                    return host
+        if available:
+            return available[0]["host"]
+        return "www.microsoft.com"
 
     def _apply_reality_target(self, host: str):
         """Меняет target и serverNames в БД 3X-UI.
@@ -609,15 +806,15 @@ class ServerInstaller:
             "country_code": self.state.get("country_code") or "??",
             "panel_url": panel_url,
             "panel_login": login,
-            "panel_password": password,
+            "panel_password": _encrypt_panel_password(password),
             "inbound_id": inbound_id,
             "server_ip": ip,
             "server_port": 443,
             "public_key": self.state["public_key"],
             "short_id": self.state["short_id"],
             "sni": target,
-            "flow": "xtls-rprx-vision",
-            "fingerprint": "chrome",
+            "flow": "grpc" if self._is_bypass() else "xtls-rprx-vision",
+            "fingerprint": "firefox",
             "is_active": True,
             "sort_order": self.state.get("sort_order") or 99,
         }
@@ -644,23 +841,40 @@ class ServerInstaller:
         session = self._xui_login(panel_url, login, password)
         r = session.get(f"{panel_url}/panel/api/inbounds/list", timeout=10)
         inbounds = r.json().get("obj") or []
-        inbound_id = None
+        target_inb = None
         for ib in inbounds:
             if ib.get("port") == 443:
-                inbound_id = ib.get("id")
+                target_inb = ib
                 break
-        if not inbound_id:
+        if not target_inb:
             self._log("⚠ Inbound не найден — пропускаю миграцию", level="error")
             return
+        inbound_id = target_inb.get("id")
 
-        # Активные подписки
+        from datetime import datetime, timezone
+
+        # Активные подписки (только не истёкшие)
         subs_q = self.sb.table("subscriptions").select("*").eq("status", "active").execute()
-        subs = subs_q.data or []
+        now_utc = datetime.now(timezone.utc)
+        subs = []
+        for sub in subs_q.data or []:
+            raw = sub.get("expires_at") or ""
+            try:
+                exp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                if exp.tzinfo is None:
+                    exp = exp.replace(tzinfo=timezone.utc)
+            except Exception:
+                continue
+            if exp > now_utc:
+                subs.append(sub)
         self._log(f"Активных подписок для миграции: {len(subs)}")
         added = 0
         skipped = 0
-
-        from datetime import datetime, timezone
+        known = set()
+        try:
+            known = {c.get("id") for c in json.loads(target_inb.get("settings") or "{}").get("clients") or []}
+        except Exception:
+            known = set()
 
         for sub in subs:
             sub_url = sub.get("sub_url") or ""
@@ -668,16 +882,9 @@ class ServerInstaller:
             if not client_uuid:
                 continue
 
-            # Проверяем не добавлен ли уже
-            r = session.get(f"{panel_url}/panel/api/inbounds/list", timeout=10)
-            inbounds = r.json().get("obj") or []
-            target_inb = next((i for i in inbounds if i.get("id") == inbound_id), None)
-            if target_inb:
-                settings = json.loads(target_inb.get("settings", "{}"))
-                existing_uuids = [c.get("id") for c in settings.get("clients", [])]
-                if client_uuid in existing_uuids:
-                    skipped += 1
-                    continue
+            if client_uuid in known:
+                skipped += 1
+                continue
 
             # Считаем expire_ms
             try:
@@ -696,12 +903,20 @@ class ServerInstaller:
                     "totalGB": 0,
                     "expiryTime": expire_ms,
                     "enable": True,
-                    "flow": "xtls-rprx-vision",
+                    **({"flow": "xtls-rprx-vision"} if not self._is_bypass() else {}),
                 }]}),
             }
             r2 = session.post(f"{panel_url}/panel/api/inbounds/addClient", json=payload, timeout=15)
+            if r2.status_code == 404:
+                client = json.loads(payload["settings"])["clients"][0]
+                r2 = session.post(
+                    f"{panel_url}/panel/api/clients/add",
+                    json={"inboundIds": [int(inbound_id)], "client": client},
+                    timeout=15,
+                )
             if r2.status_code == 200 and r2.json().get("success"):
                 added += 1
+                known.add(client_uuid)
             else:
                 self._log(f"⚠ Не удалось добавить {client_uuid[:8]} (HTTP {r2.status_code})")
 

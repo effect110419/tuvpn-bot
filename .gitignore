@@ -7,6 +7,10 @@ __pycache__/
 # Локальные креды. Не коммитить, не копировать на серверы.
 .access.local
 
+# Черновики и скрипт с приватным ключом Reality.
+scratch/
+scripts/restore_fi1_inbound.py
+
 # Backup files
 *.backup
 *.backup*

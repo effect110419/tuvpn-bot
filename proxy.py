@@ -7,7 +7,8 @@ import requests, json, uuid, base64, re
 import asyncio, time, os
 from functools import wraps
 from collections import defaultdict, deque
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import html as _html
 from config import PANEL_URL, PANEL_USER, PANEL_PASS, INBOUND_ID, SERVER_IP, SUB_BASE_URL
 from supabase import create_client
 from config import SUPABASE_URL, SUPABASE_KEY
@@ -53,6 +54,17 @@ def _mask_server_secrets(server: dict) -> dict:
     if s.get("api_token"):
         s["api_token"] = ""
         s["api_token_set"] = True
+    return s
+
+
+def _strip_install_secrets(row: dict) -> dict:
+    """Статус установки и generic DB не отдают пароль панели и Reality private key."""
+    s = dict(row)
+    pp = s.get("panel_password") or ""
+    if pp:
+        s["panel_password_masked"] = pp[:3] + "***" + pp[-3:] if len(pp) > 6 else "***"
+    for key in ("panel_password", "private_key", "ssh_password"):
+        s.pop(key, None)
     return s
 
 app = Flask(__name__)
@@ -299,6 +311,93 @@ def get_active_servers():
             return []
 
 
+# Тарифы. Единственный источник — tariffs.py, бот импортирует его же.
+from tariffs import price_rub as _price_rub, period_days as _period_days
+
+
+def _tariff_rub(devices, months):
+    price = _price_rub(devices, months)
+    return float(price) if price is not None else None
+
+
+def _tariff_days(months) -> int:
+    return _period_days(months)
+
+_CLIENT_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def _parse_utc_naive(raw):
+    """ISO-дата в наивный UTC. Пустое и битое значение — None."""
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except Exception:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def subscription_is_live(row, now=None) -> bool:
+    """Подписка ещё даёт доступ: status=active и expires_at в будущем.
+    Статус в БД отстаёт от часа, когда бот выключает истёкшие — для счётчиков
+    и рассылок смотрим срок, а не только колонку status."""
+    if not row or row.get("status") != "active":
+        return False
+    exp = _parse_utc_naive(row.get("expires_at"))
+    if exp is None:
+        return False
+    return exp > (now or datetime.utcnow())
+
+
+def server_client_flow(server) -> str:
+    """Пустая строка — не ставить xtls-flow. gRPC-обход и WS его не переносят."""
+    if not server:
+        return "xtls-rprx-vision"
+    if (server.get("flow") or "") == "grpc":
+        return ""
+    if not (server.get("public_key") or "").strip():
+        return ""
+    return "xtls-rprx-vision"
+
+
+def _expected_charge_rub(metadata):
+    """Сколько должны были заплатить за тариф с учётом процентного промокода из БД.
+    Промокод на дни цену не меняет. Неизвестный промокод — полная цена."""
+    try:
+        devices = int(metadata.get("devices") or 0)
+        months = int(metadata.get("months") or 0)
+    except (TypeError, ValueError):
+        return None
+    base = _tariff_rub(devices, months)
+    if base is None:
+        return None
+    promo_id = metadata.get("promo_id")
+    if not promo_id:
+        return base
+    try:
+        promo = sb.table("promocodes").select("type,value").eq("id", int(promo_id)).limit(1).execute()
+    except Exception as e:
+        app.logger.error(f"promo lookup for price check: {e}")
+        return base
+    if not promo.data:
+        return base
+    p = promo.data[0]
+    if p.get("type") != "percent":
+        return base
+    try:
+        value = float(p.get("value") or 0)
+    except (TypeError, ValueError):
+        return base
+    if value < 0 or value > 100:
+        return base
+    discount = round(base * value / 100, 2)
+    return max(1.0, round(base - discount, 2))
+
+
 def xui_session(server=None):
     """Логинится в 3X-UI и сохраняет CSRF-токен в session.headers для всех POST.
 
@@ -365,6 +464,7 @@ def xui_session(server=None):
             try:
                 body = resp.json()
                 if body.get("success"):
+                    _xui_refresh_csrf(session, url)
                     return session, server
             except Exception:
                 pass
@@ -377,12 +477,28 @@ def xui_session(server=None):
             try:
                 body = resp.json()
                 if body.get("success"):
+                    _xui_refresh_csrf(session, url)
                     return session, server
             except Exception:
                 pass
         raise Exception(f"Login failed on {server.get('country_name', 'server')}: HTTP {resp.status_code}, body={resp.text[:200]}")
     except Exception as e:
         raise Exception(f"Login failed on {server.get('country_name', 'server')}: {e}")
+
+
+def _xui_refresh_csrf(session, url):
+    """Новая панель после логина меняет CSRF. Старый токен со страницы входа даёт 403."""
+    import re as _re
+    try:
+        page = session.get(f"{url}/", timeout=10)
+        m = _re.search(r'name="csrf-token"\s+content="([^"]+)"', page.text or "")
+        if m:
+            session.headers["X-CSRF-Token"] = m.group(1)
+    except Exception:
+        pass
+    for cookie in session.cookies:
+        if "csrf" in cookie.name.lower() and cookie.value:
+            session.headers["X-CSRF-Token"] = cookie.value
 
 
 # Кэш v2-сессий (cookie-логин) на сервер. Без кэша каждый addClient/updateClient
@@ -469,9 +585,9 @@ def xui_v3_add_client(server, client_uuid, uid, devices, expire_ms, skip_check=F
         "expiryTime": expire_ms,
         "enable": True,
     }
-    # WS/XHTTP-серверы за Cloudflare (public_key пуст) — flow только для XTLS-direct/Reality.
-    if server.get("public_key"):
-        client_obj["flow"] = "xtls-rprx-vision"
+    flow = server_client_flow(server)
+    if flow:
+        client_obj["flow"] = flow
     payload = {
         "inboundIds": [iid],
         "client": client_obj,
@@ -628,6 +744,205 @@ def apply_reality_sni(server):
         return True, f"SNI обновлён на {sni}, но рестарт не подтверждён", False, str(e)[:200]
 
 
+BYPASS_SNI = "www.microsoft.com"
+
+
+def _bypass_label(name: str, enabled: bool) -> str:
+    base = (name or "").replace(" · Обход", "").strip()
+    return f"{base} · Обход" if enabled else base
+
+
+def rewrite_inbound_for_profile(stream: dict, settings: dict, server: dict, profile: str):
+    """Меняет транспорт инбаунда: обычный TCP+Vision или XHTTP для глушилок.
+    Клиенты остаются, Reality-блок не стираем — он нужен для возврата."""
+    if profile not in ("normal", "bypass"):
+        raise ValueError("profile: normal или bypass")
+    if stream.get("security") != "reality" and "realitySettings" not in stream:
+        raise ValueError("на сервере не Reality, переключить нельзя")
+    clients = settings.get("clients") or []
+    bypass = profile == "bypass"
+    if bypass:
+        # TLS снимает релей со своим сертификатом. Здесь только голый gRPC,
+        # Reality-настройки не удаляем: они нужны, чтобы вернуть обычный режим.
+        from subscription_generator import bypass_path
+        stream["network"] = "xhttp"
+        stream["security"] = "none"
+        stream.pop("tcpSettings", None)
+        stream.pop("grpcSettings", None)
+        stream["xhttpSettings"] = {
+            "path": bypass_path(server),
+            "mode": "packet-up",
+        }
+        for client in clients:
+            client.pop("flow", None)
+    else:
+        stream["network"] = "tcp"
+        stream["security"] = "reality"
+        stream.pop("grpcSettings", None)
+        stream.pop("xhttpSettings", None)
+        stream["tcpSettings"] = {"acceptProxyProtocol": False, "header": {"type": "none"}}
+        for client in clients:
+            client["flow"] = "xtls-rprx-vision"
+    settings["clients"] = clients
+    return stream, settings
+
+
+def _load_inbound(server):
+    """Читает inbound. Возвращает (session, url, iid, obj) либо ошибку строкой."""
+    if (server.get("api_token") or "").strip():
+        session, url, iid, obj = xui_v3_read_inbound(server)
+        if not session or obj is None:
+            return None, "не удалось прочитать панель"
+        return (session, url, iid, obj), None
+    session, srv = xui_session(server)
+    url = srv["panel_url"].rstrip("/")
+    iid = int(srv["inbound_id"])
+    r = session.get(f"{url}/panel/api/inbounds/get/{iid}", timeout=15)
+    obj = None
+    if r.status_code == 200:
+        try:
+            body = r.json()
+        except Exception:
+            body = {}
+        if isinstance(body, dict) and isinstance(body.get("obj"), dict) and body["obj"].get("streamSettings") is not None:
+            obj = body["obj"]
+    if obj is None:
+        r = session.get(f"{url}/panel/api/inbounds/list", timeout=15)
+        if r.status_code != 200:
+            r = session.get(f"{url}/xui/API/inbounds/list", timeout=15)
+        data = r.json()
+        for ib in data.get("obj") or []:
+            if int(ib.get("id", 0)) == iid:
+                obj = ib
+                break
+    if obj is None:
+        return None, "инбаунд не найден"
+    return (session, url, iid, obj), None
+
+
+def _save_inbound(server, session, url, iid, obj):
+    if (server.get("api_token") or "").strip():
+        return xui_v3_write_inbound(session, url, iid, obj)
+    r = session.post(f"{url}/panel/api/inbounds/update/{iid}", json=obj, timeout=25)
+    try:
+        jr = r.json()
+    except Exception:
+        return False, f"non-json {r.status_code}"
+    if jr.get("success"):
+        return True, "ok"
+    return False, jr.get("msg") or f"http {r.status_code}"
+
+
+def _render_bypass_snippet(servers) -> str:
+    from subscription_generator import bypass_path
+    from urllib.parse import urlparse
+    lines = ["# Сгенерировано переключением профиля. Не править руками.\n"]
+    for server in servers:
+        host = urlparse(server.get("panel_url") or "").hostname
+        path = bypass_path(server)
+        if not host or not path.startswith("/b/"):
+            continue
+        lines.append(
+            f"location {path} {{\n"
+            f"    client_max_body_size 0;\n"
+            f"    client_body_timeout 1h;\n"
+            f"    proxy_pass http://{host}:443;\n"
+            f"    proxy_http_version 1.1;\n"
+            f"    proxy_set_header Host $host;\n"
+            f"    proxy_buffering off;\n"
+            f"    proxy_request_buffering off;\n"
+            f"    proxy_read_timeout 1h;\n"
+            f"    proxy_send_timeout 1h;\n"
+            f"}}\n"
+        )
+    return "".join(lines)
+
+
+def sync_bypass_front(servers) -> tuple:
+    """Пишет пути обхода на входной сервер в Яндексе. Клиенты ходят на его IP:443."""
+    import subprocess
+    from subscription_generator import (
+        BYPASS_FRONT_ADDR, BYPASS_SSH_PORT, BYPASS_SSH_USER, BYPASS_SSH_KEY,
+    )
+    snippet = _render_bypass_snippet(servers)
+    remote = (
+        "sudo tee /etc/nginx/snippets/bypass.conf >/dev/null"
+        " && sudo nginx -t && sudo systemctl reload nginx"
+    )
+    proc = subprocess.run(
+        [
+            "ssh", "-i", BYPASS_SSH_KEY, "-p", str(BYPASS_SSH_PORT),
+            "-o", "BatchMode=yes", "-o", "ConnectTimeout=12",
+            "-o", "StrictHostKeyChecking=accept-new",
+            f"{BYPASS_SSH_USER}@{BYPASS_FRONT_ADDR}", remote,
+        ],
+        input=snippet, capture_output=True, text=True, timeout=30,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "ssh")[-400:]
+        return False, err
+    return True, "front ok"
+
+
+def _bypass_front_targets(server, profile: str):
+    rows = sb.table("servers").select("id,panel_url,short_id,flow").eq("is_active", True).execute().data or []
+    targets = []
+    for row in rows:
+        if row.get("id") == server.get("id"):
+            continue
+        if row.get("flow") == "grpc":
+            targets.append(row)
+    if profile == "bypass":
+        targets.append(server)
+    return targets
+
+
+def apply_server_profile(server, profile: str):
+    """Переключает живой сервер между обычным Reality и обходом глушилок.
+    В обходе телефон подключается к яндексовскому IP, а выход остаётся этим сервером."""
+    loaded, err = _load_inbound(server)
+    if err:
+        return False, err
+    session, url, iid, obj = loaded
+    ss = obj.get("streamSettings", "{}")
+    st = obj.get("settings", "{}")
+    ss = json.loads(ss) if isinstance(ss, str) else (ss or {})
+    st = json.loads(st) if isinstance(st, str) else (st or {})
+    try:
+        ss, st = rewrite_inbound_for_profile(ss, st, server, profile)
+    except ValueError as e:
+        return False, str(e)
+    obj["streamSettings"] = json.dumps(ss)
+    obj["settings"] = json.dumps(st)
+    ok, msg = _save_inbound(server, session, url, iid, obj)
+    if not ok:
+        return False, f"панель не записала изменения: {msg}"
+    try:
+        session.post(f"{url}/panel/api/server/restartXrayService", timeout=20)
+    except Exception as e:
+        app.logger.error(f"restart after profile switch: {e}")
+    front_ok, front_msg = sync_bypass_front(_bypass_front_targets(server, profile))
+    if not front_ok:
+        back = "normal" if profile == "bypass" else "bypass"
+        try:
+            ss, st = rewrite_inbound_for_profile(ss, st, server, back)
+            obj["streamSettings"] = json.dumps(ss)
+            obj["settings"] = json.dumps(st)
+            _save_inbound(server, session, url, iid, obj)
+            session.post(f"{url}/panel/api/server/restartXrayService", timeout=20)
+        except Exception as e:
+            app.logger.error(f"rollback after front failure: {e}")
+        return False, f"релей не принял обход: {front_msg}"
+    bypass = profile == "bypass"
+    fields = {
+        "flow": "grpc" if bypass else "xtls-rprx-vision",
+        "country_name": _bypass_label(server.get("country_name") or "", bypass),
+    }
+    sb.table("servers").update(fields).eq("id", server["id"]).execute()
+    title = "обход глушилок" if bypass else "обычный"
+    return True, f"Сервер переключён: {title}. В Happ он сменится после обновления подписки."
+
+
 def restart_xray_on_server(server) -> tuple:
     """Рестарт xray на сервере без изменения настроек (для кнопки «Рестарт» отдельно
     от «Применить SNI»). Возвращает (ok, message)."""
@@ -661,6 +976,23 @@ def admin_restart_xray(server_id):
     return jsonify({"success": ok, "message": message})
 
 
+@app.route('/admin-api/servers/<int:server_id>/profile', methods=['POST', 'OPTIONS'])
+@require_perm("manage_servers")
+def admin_set_server_profile(server_id):
+    """Обычный Reality или обход глушилок на уже работающем сервере."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    server = get_server_by_id(server_id)
+    if not server:
+        return jsonify({"success": False, "error": "server not found"}), 404
+    profile = ((request.json or {}).get("profile") or "").strip()
+    if profile not in ("normal", "bypass"):
+        return jsonify({"success": False, "error": "profile: normal или bypass"}), 400
+    ok, message = apply_server_profile(server, profile)
+    status = 200 if ok else 500
+    return jsonify({"success": ok, "message": message, "error": None if ok else message}), status
+
+
 def _v3_patch_client(c, client_uuid, devices, expire_ms, server=None):
     """Обновляет поля клиента в inbound-объекте.
     flow выставляем только для Reality-серверов (есть public_key) — на WS/XHTTP
@@ -669,8 +1001,9 @@ def _v3_patch_client(c, client_uuid, devices, expire_ms, server=None):
     c["limitIp"] = devices
     c["expiryTime"] = expire_ms
     c["enable"] = True
-    if server is None or server.get("public_key"):
-        c["flow"] = "xtls-rprx-vision"
+    flow = server_client_flow(server) if server is not None else "xtls-rprx-vision"
+    if flow:
+        c["flow"] = flow
     else:
         c.pop("flow", None)
 
@@ -855,9 +1188,9 @@ def xui_add_client_on_server(server, client_uuid, uid, devices, expire_ms):
                 "expiryTime": expire_ms,
                 "enable": True,
             }
-            # WS/XHTTP-серверы за Cloudflare (public_key пуст) — flow только для Reality.
-            if server.get("public_key"):
-                client_obj["flow"] = "xtls-rprx-vision"
+            flow = server_client_flow(server)
+            if flow:
+                client_obj["flow"] = flow
             payload = {
                 "id": int(server["inbound_id"]),
                 "settings": json.dumps({"clients": [client_obj]}),
@@ -865,7 +1198,18 @@ def xui_add_client_on_server(server, client_uuid, uid, devices, expire_ms):
             url = server["panel_url"].rstrip("/")
             with _v2_server_semaphores[url]:
                 r = session.post(f"{url}/panel/api/inbounds/addClient", json=payload, timeout=15)
-            result = r.json()
+            if r.status_code == 404:
+                with _v2_server_semaphores[url]:
+                    r = session.post(
+                        f"{url}/panel/api/clients/add",
+                        json={"inboundIds": [int(server["inbound_id"])], "client": client_obj},
+                        timeout=15,
+                    )
+            try:
+                result = r.json()
+            except Exception:
+                print(f"[{server.get('country_name')}] addClient non-json {r.status_code}")
+                return False
             if result.get("success"):
                 print(f"[{server.get('country_name')}] addClient {client_uuid[:8]} OK")
                 return True
@@ -904,8 +1248,9 @@ def xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms):
                 "expiryTime": expire_ms,
                 "enable": True,
             }
-            if server.get("public_key"):
-                client_obj["flow"] = "xtls-rprx-vision"
+            flow = server_client_flow(server)
+            if flow:
+                client_obj["flow"] = flow
             payload = {
                 "id": int(server["inbound_id"]),
                 "settings": json.dumps({"clients": [client_obj]}),
@@ -913,7 +1258,13 @@ def xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms):
             url = server["panel_url"].rstrip("/")
             with _v2_server_semaphores[url]:
                 r = session.post(f"{url}/panel/api/inbounds/updateClient/{client_uuid}", json=payload, timeout=15)
-            result = r.json()
+            if r.status_code == 404:
+                add_ok = xui_add_client_on_server(server, client_uuid, uid, devices, expire_ms)
+                return add_ok, (None if add_ok else "updateClient 404, clients/add тоже не сработал")
+            try:
+                result = r.json()
+            except Exception:
+                result = {}
             if result.get("success"):
                 print(f"[{server.get('country_name')}] updateClient {client_uuid[:8]} OK")
                 return True, None
@@ -932,6 +1283,26 @@ def xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms):
 
 def xui_disable_client_on_server(server, client_uuid, enable=False):
     """Включает или выключает клиента на сервере (enable: True/False)."""
+    if (server.get("api_token") or "").strip():
+        session, url, iid, obj = xui_v3_read_inbound(server)
+        if obj is None:
+            return False
+        settings_raw = obj.get("settings", "{}")
+        try:
+            settings = json.loads(settings_raw) if isinstance(settings_raw, str) else (settings_raw or {})
+        except Exception:
+            settings = {}
+        found = False
+        for c in settings.get("clients", []):
+            if c.get("id") == client_uuid:
+                c["enable"] = bool(enable)
+                found = True
+                break
+        if not found:
+            return False
+        obj["settings"] = json.dumps(settings)
+        ok, _msg = xui_v3_write_inbound(session, url, iid, obj)
+        return ok
     try:
         session, srv = xui_session(server)
         url = srv["panel_url"].rstrip("/")
@@ -1120,6 +1491,21 @@ def _normalize_ua(ua: str) -> str:
     return f"{client}/{platform}"
 
 
+def _device_key(hwid: str, user_agent: str) -> str:
+    """HWID, иначе стабильный хвост UA (Happ/.../<id>), иначе клиент/платформа.
+    Без хвоста все Android одного приложения схлопывались в одно устройство."""
+    hw = (hwid or "").strip()
+    if hw:
+        return hw[:100]
+    ua = user_agent or ""
+    parts = [p.strip() for p in ua.split("/") if p.strip()]
+    token = parts[-1] if len(parts) >= 4 else ""
+    base = _normalize_ua(ua)
+    if token and token.isalnum() and len(token) >= 6 and not token.isalpha():
+        return f"{base}|{token}"
+    return base
+
+
 # === HWID DEVICE TRACKING 2026-05 ===
 def track_device(client_uuid: str, client_ip: str, user_agent: str,
                  hwid: str = None, device_model: str = None,
@@ -1144,11 +1530,14 @@ def track_device(client_uuid: str, client_ip: str, user_agent: str,
         if not (hwid or "").strip() and _is_preview_ua(user_agent):
             return {"allowed": True, "reason": "preview_ignored", "device_id": None}
 
-        # Находим подписку
+        # Находим подписку. UUID проверяем целиком: LIKE по сырому хвосту
+        # из URL принимал короткий суффикс и мог сесть на чужую запись.
+        if not _CLIENT_UUID_RE.match(client_uuid or ""):
+            return {"allowed": False, "reason": "subscription_not_found", "device_id": None}
         sub_q = (
             sb.table("subscriptions")
             .select("*").eq("status", "active")
-            .like("sub_url", f"%{client_uuid}")
+            .like("sub_url", f"%/sub/{client_uuid}")
             .limit(1).execute()
         )
         if not sub_q.data:
@@ -1163,7 +1552,7 @@ def track_device(client_uuid: str, client_ip: str, user_agent: str,
         # Идентификатор устройства: HWID (приоритет) → fallback на платформу (UA).
         # HWID стабилен (железо); платформа стабильна при обновлении приложения.
         device_key_ua_platform = normalized_ua  # = client/platform
-        device_key = (hwid or "").strip() or normalized_ua
+        device_key = _device_key(hwid, user_agent)
 
         all_devs_q = (
             sb.table("user_devices").select("*")
@@ -1174,7 +1563,7 @@ def track_device(client_uuid: str, client_ip: str, user_agent: str,
         all_devs = all_devs_q.data or []
 
         def _dev_key(d):
-            return (d.get("hwid") or "").strip() or _normalize_ua(d.get("user_agent") or "")
+            return _device_key(d.get("hwid") or "", d.get("user_agent") or "")
 
         existing_dev = None
         for d in all_devs:
@@ -1182,8 +1571,10 @@ def track_device(client_uuid: str, client_ip: str, user_agent: str,
                 existing_dev = d
                 break
 
-        if existing_dev:
-            # Знакомое устройство — обновляем (IP/модель/ОС могли уточниться)
+        if existing_dev and existing_dev.get("is_active"):
+            # Знакомое устройство — обновляем (IP/модель/ОС могли уточниться).
+            # Снятое админом (is_active=false) сюда не попадает: иначе следующий
+            # запрос подписки снова включал его в обход лимита.
             upd = {
                 "ip_address": client_ip,
                 "last_seen": now_iso,
@@ -1209,6 +1600,8 @@ def track_device(client_uuid: str, client_ip: str, user_agent: str,
         # и начал слать hwid). Обновляем её, а не плодим дубль.
         if hwid:
             for d in all_devs:
+                if not d.get("is_active"):
+                    continue
                 if (d.get("hwid") or "").strip():
                     continue
                 if _normalize_ua(d.get("user_agent") or "") == device_key_ua_platform:
@@ -1244,7 +1637,7 @@ def track_device(client_uuid: str, client_ip: str, user_agent: str,
         # Уникальные устройства по device_key (HWID или нормализованный UA)
         unique_keys = set()
         for d in (active_recent_q.data or []):
-            k = (d.get("hwid") or "").strip() or _normalize_ua(d.get("user_agent") or "")
+            k = _device_key(d.get("hwid") or "", d.get("user_agent") or "")
             unique_keys.add(k)
         active_count = len(unique_keys)
 
@@ -1254,6 +1647,17 @@ def track_device(client_uuid: str, client_ip: str, user_agent: str,
                 f"unique_active={active_count} IP={client_ip} UA={normalized_ua}"
             )
             return {"allowed": False, "reason": "limit_exceeded", "device_id": None}
+
+        # Снятое устройство возвращается только если под лимитом есть место.
+        if existing_dev:
+            sb.table("user_devices").update({
+                "ip_address": client_ip,
+                "last_seen": now_iso,
+                "is_active": True,
+                "user_agent": (user_agent or "")[:500],
+                "hwid": ((hwid or "")[:100] or None),
+            }).eq("id", existing_dev["id"]).execute()
+            return {"allowed": True, "reason": "reactivated", "device_id": existing_dev["id"]}
 
         # Добавляем новое устройство
         if device_os:
@@ -1295,6 +1699,9 @@ def subscription(client_uuid):
     import json as _json
     import subscription_generator
 
+    if not _CLIENT_UUID_RE.match(client_uuid or ""):
+        return Response("Subscription not found", status=404)
+
     # IP клиента (учитываем nginx прокси)
     client_ip = (request.headers.get('X-Real-IP') or
                  request.headers.get('X-Forwarded-For', '').split(',')[0].strip() or
@@ -1316,7 +1723,7 @@ def subscription(client_uuid):
     if is_audit:
         # Просто убеждаемся что подписка существует, затем отдаём конфиги
         chk = (sb.table("subscriptions").select("user_id")
-               .eq("status", "active").like("sub_url", f"%{client_uuid}").limit(1).execute())
+               .eq("status", "active").like("sub_url", f"%/sub/{client_uuid}").limit(1).execute())
         if not chk.data:
             return Response("Subscription not found", status=404)
     else:
@@ -1331,7 +1738,7 @@ def subscription(client_uuid):
             if track_result["reason"] == "subscription_not_found":
                 # UUID от старой (истёкшей) подписки — ищем активную у того же пользователя
                 old_sub_q = (sb.table("subscriptions").select("user_id")
-                               .like("sub_url", f"%{client_uuid}").limit(1).execute())
+                               .like("sub_url", f"%/sub/{client_uuid}").limit(1).execute())
                 redirected = False
                 if old_sub_q.data:
                     uid_owner = old_sub_q.data[0]["user_id"]
@@ -1575,9 +1982,12 @@ def cleanup_stale_clients(server: dict) -> dict:
     print(f"[cleanup] Начат для {code}")
 
     try:
-        subs_r = sb.table("subscriptions").select("sub_url").eq("status", "active").execute()
+        subs_r = sb.table("subscriptions").select("sub_url,status,expires_at").eq("status", "active").execute()
+        now_live = datetime.utcnow()
         active_uuids = set()
         for s in (subs_r.data or []):
+            if not subscription_is_live(s, now_live):
+                continue
             url_s = s.get("sub_url", "")
             if "/sub/" in url_s:
                 active_uuids.add(url_s.split("/sub/")[-1].strip())
@@ -2237,9 +2647,10 @@ def server_stats(server_id):
         srv_resp = sb.table("servers").select("*").eq("id", server_id).limit(1).execute()
         if not srv_resp.data:
             return jsonify({"success": False, "error": "server not found"}), 404
-        # Активные подписки в системе — общее число клиентов на сервере (так как multi-server)
-        active = sb.table("subscriptions").select("id", count="exact").eq("status", "active").execute()
-        total_active = active.count or 0
+        # Живые подписки (срок не вышел), не просто status=active
+        active = sb.table("subscriptions").select("status,expires_at").eq("status", "active").execute()
+        now_live = datetime.utcnow()
+        total_active = sum(1 for s in (active.data or []) if subscription_is_live(s, now_live))
         return jsonify({
             "success": True,
             "active_subscriptions": total_active,
@@ -2297,7 +2708,6 @@ def grant():
         return jsonify({"success": False, "error": result.get("error", "unknown")})
     except Exception as e:
         return jsonify({"success": False, "error": _err(e)})
-
 
 
 @app.route('/admin-api/revoke/<int:sub_id>', methods=['POST', 'OPTIONS'])
@@ -3883,6 +4293,80 @@ def export_csv():
         return jsonify({"success": False, "error": _err(e)}), 500
 
 
+def _rollback_granted_days(payment_row: dict, meta: dict):
+    """Забирает дни, которые дала эта оплата. Если срок ушёл в прошлое — выключает VPN."""
+    uid = payment_row.get("user_id") or (meta or {}).get("user_id")
+    if not uid:
+        return
+    uid = int(uid)
+    days = 0
+    try:
+        days = int((meta or {}).get("granted_days") or 0)
+    except (TypeError, ValueError):
+        days = 0
+    if days <= 0:
+        months = payment_row.get("months") or (meta or {}).get("months") or 0
+        days = _tariff_days(months)
+        try:
+            days += int((meta or {}).get("bonus_days_from_promo") or 0)
+        except (TypeError, ValueError):
+            pass
+    sub_r = sb.table("subscriptions").select("*").eq("user_id", uid).eq("status", "active").limit(1).execute()
+    now = datetime.utcnow()
+    if sub_r.data:
+        sub = sub_r.data[0]
+        exp = _parse_utc_naive(sub.get("expires_at")) or now
+        new_exp = exp - timedelta(days=max(days, 0))
+        url_s = sub.get("sub_url") or ""
+        client_uuid = url_s.split("/sub/")[-1].strip() if "/sub/" in url_s else ""
+        if new_exp <= now:
+            if client_uuid:
+                for server in get_active_servers():
+                    try:
+                        xui_disable_client_on_server(server, client_uuid, enable=False)
+                    except Exception as e:
+                        app.logger.error(f"refund disable {server.get('code')}: {e}")
+            sb.table("subscriptions").update({
+                "status": "inactive",
+                "expires_at": now.isoformat(),
+            }).eq("id", sub["id"]).execute()
+        else:
+            expire_ms = int(new_exp.timestamp() * 1000)
+            devices = int(sub.get("devices") or 1)
+            if client_uuid:
+                for server in get_active_servers():
+                    try:
+                        xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms)
+                    except Exception as e:
+                        app.logger.error(f"refund update {server.get('code')}: {e}")
+            sb.table("subscriptions").update({"expires_at": new_exp.isoformat()}).eq("id", sub["id"]).execute()
+    done = dict(meta or {})
+    done["refunded"] = True
+    sb.table("payments").update({
+        "status": "refunded",
+        "metadata": done,
+        "updated_at": datetime.now().isoformat(),
+    }).eq("provider_payment_id", payment_row.get("provider_payment_id")).execute()
+
+
+def _handle_yookassa_refund(body: dict):
+    obj = body.get("object") or {}
+    payment_id = obj.get("payment_id")
+    if not payment_id:
+        return jsonify({"error": "no payment_id"}), 400
+    row_r = sb.table("payments").select("*").eq("provider_payment_id", payment_id).limit(1).execute()
+    if not row_r.data:
+        return jsonify({"ok": True}), 200
+    row = row_r.data[0]
+    meta = row.get("metadata") or {}
+    if not isinstance(meta, dict):
+        meta = {}
+    if meta.get("fulfilled") and not meta.get("refunded"):
+        _rollback_granted_days(row, meta)
+        app.logger.info(f"[refund] Откат подписки по возврату {payment_id}")
+    return jsonify({"ok": True}), 200
+
+
 @app.route('/yookassa/webhook', methods=['POST'])
 def yookassa_webhook():
     """Обработка уведомлений от ЮКассы об оплате."""
@@ -3893,7 +4377,9 @@ def yookassa_webhook():
         app.logger.warning(f"Webhook от не-ЮКасса IP: {client_ip}")
         return jsonify({"error": "forbidden"}), 403
 
-    body = request.json
+    body = request.json or {}
+    if (body.get("event") or "") == "refund.succeeded":
+        return _handle_yookassa_refund(body)
     parsed = yookassa_client.parse_webhook(body)
     if not parsed:
         return jsonify({"error": "bad_payload"}), 400
@@ -3926,61 +4412,58 @@ def yookassa_webhook():
     # Используем metadata из API, не из webhook — API source of truth
     metadata = verified_meta or metadata
 
-    # 2) Idempotency: если этот payment уже обработан как succeeded — не выдаём подписку второй раз
-    already_processed = False
-    try:
-        chk = sb.table("payments").select("status,paid_at").eq("provider_payment_id", payment_id).limit(1).execute()
-        if chk.data:
-            row = chk.data[0]
-            if row.get("status") == "succeeded" and row.get("paid_at"):
-                already_processed = True
-                app.logger.info(f"[idempotency] Payment {payment_id} уже обработан — повторный webhook без выдачи и без уведомлений")
-    except Exception as _e:
-        app.logger.error(f"[idempotency] check error: {_e}")
-
-    if already_processed:
+    # 2) Повтор вебхука пропускаем только если подписка уже выдана.
+    # paid_at сам по себе не доказательство: раньше его писали до выдачи,
+    # и сбой issue_subscription навсегда оставлял оплату без VPN.
+    existing = sb.table("payments").select("*").eq("provider_payment_id", payment_id).limit(1).execute()
+    existing_row = existing.data[0] if existing.data else None
+    existing_meta = (existing_row or {}).get("metadata") or {}
+    if not isinstance(existing_meta, dict):
+        existing_meta = {}
+    legacy_done = (
+        existing_row
+        and existing_row.get("status") == "succeeded"
+        and existing_row.get("paid_at")
+        and "fulfilled" not in existing_meta
+    )
+    if existing_meta.get("fulfilled") or legacy_done:
+        if (
+            existing_meta.get("fulfilled")
+            and not existing_meta.get("refunded")
+            and (event in ("payment.canceled", "payment.failed") or parsed.get("status") == "canceled")
+        ):
+            _rollback_granted_days(existing_row, existing_meta)
+            app.logger.info(f"[refund] Откат выданных дней по отмене {payment_id}")
+        else:
+            app.logger.info(f"[idempotency] Payment {payment_id} уже выдан — повтор без выдачи")
         return jsonify({"ok": True}), 200
 
-    # 3) Проверка суммы (защита от подмены тарифа)
-    if parsed.get("status") == "succeeded" and not already_processed:
-        try:
-            from config import PRICES
-        except ImportError:
-            PRICES = None
-        if PRICES:
-            try:
-                d = int(metadata.get("devices") or 0)
-                m = int(metadata.get("months") or 0)
-                expected_price = None
-                # PRICES может быть dict[(devices, months)] = price ИЛИ dict[devices][str(months)] = price
-                if isinstance(PRICES, dict):
-                    if (d, m) in PRICES:
-                        expected_price = PRICES[(d, m)]
-                    elif d in PRICES and isinstance(PRICES[d], dict):
-                        # Ключи месяцев могут быть строками или int — проверяем оба варианта
-                        expected_price = PRICES[d].get(str(m)) or PRICES[d].get(m)
-                if expected_price is not None:
-                    paid = float(parsed.get("amount") or 0)
-                    # Разрешаем платёж быть НЕ МЕНЬШЕ ожидаемого минус 50% (если применён промокод-скидка)
-                    # Это не идеально, но защищает от платежа в 1 рубль за годовую подписку
-                    min_acceptable = float(expected_price) * 0.5
-                    if paid < min_acceptable:
-                        app.logger.error(f"[SECURITY] Price too low for {payment_id}: paid={paid}, expected_min={min_acceptable} (full={expected_price}, devices={d}, months={m})")
-                        return jsonify({"error": "price_below_minimum"}), 403
-            except Exception as _e:
-                app.logger.error(f"[SECURITY] price check error: {_e}")
+    # 3) Сумма не ниже тарифа минус процентный промокод из БД.
+    # Порог «50% от цены» отрезал честные скидки и при этом не был подключён:
+    # PRICES искали в config.py, где их нет.
+    if parsed.get("status") == "succeeded":
+        expected_price = _expected_charge_rub(metadata)
+        if expected_price is not None:
+            paid = float(verified.get("amount") or 0)
+            if paid + 0.01 < expected_price:
+                app.logger.error(
+                    f"[SECURITY] Price too low for {payment_id}: paid={paid}, expected={expected_price}"
+                )
+                return jsonify({"error": "price_below_minimum"}), 403
     # === END YOOKASSA WEBHOOK SECURITY ===
 
 
-    # Обновляем платёж в БД
-    existing = sb.table("payments").select("*").eq("provider_payment_id", payment_id).limit(1).execute()
+    # Платёж пишем сразу, но succeeded/paid_at — только после успешной выдачи.
+    pay_status = parsed["status"]
+    if pay_status == "succeeded":
+        pay_status = "processing"
     payment_row = {
         "provider": "yookassa",
         "provider_payment_id": payment_id,
         "user_id": int(metadata.get("user_id")) if metadata.get("user_id") else None,
         "amount": parsed["amount"],
         "currency": parsed["currency"],
-        "status": parsed["status"],
+        "status": pay_status,
         "payment_method": parsed.get("payment_method"),
         "email": metadata.get("email"),
         "devices": int(metadata.get("devices")) if metadata.get("devices") else None,
@@ -3988,10 +4471,7 @@ def yookassa_webhook():
         "metadata": metadata,
         "updated_at": datetime.now().isoformat(),
     }
-    if parsed["status"] == "succeeded":
-        payment_row["paid_at"] = datetime.now().isoformat()
-
-    if existing.data:
+    if existing_row:
         sb.table("payments").update(payment_row).eq("provider_payment_id", payment_id).execute()
     else:
         sb.table("payments").insert(payment_row).execute()
@@ -4017,7 +4497,7 @@ def yookassa_webhook():
     if event == "payment.succeeded" and parsed["status"] == "succeeded":
         try:
             uid = int(metadata.get("user_id"))
-# Campaign attribution: copy campaign_code from user to payment
+            # Campaign attribution: copy campaign_code from user to payment
             campaign_code = None
             try:
                 user_r = sb.table("users").select("campaign_code").eq("user_id", uid).limit(1).execute()
@@ -4030,9 +4510,13 @@ def yookassa_webhook():
                 app.logger.error(f"Campaign attribution error: {e}")
             devices = int(metadata.get("devices"))
             months = int(metadata.get("months"))
+            if _tariff_rub(devices, months) is None:
+                app.logger.error(f"Неизвестный тариф {devices} уст. / {months} мес. для {payment_id}")
+                return jsonify({"error": "unknown_tariff"}), 400
             email = metadata.get("email", "—")
-            days = months * 30
-            months_label = {1: "1 месяц", 3: "3 месяца", 12: "1 год"}.get(months, f"{months} мес.")
+            days = _tariff_days(months)
+            from tariffs import month_label
+            months_label = month_label(months)
 
             # Промокод — добавляем бонусные дни (если type=days)
             promo_id = metadata.get("promo_id")
@@ -4047,12 +4531,20 @@ def yookassa_webhook():
                 days += bonus_days_from_promo
                 app.logger.info(f"Промокод {promo_code} даёт +{bonus_days_from_promo} дн. user_id={uid}")
 
-            if already_processed:
-                app.logger.info(f"[idempotency] skip issue_subscription для {payment_id}")
-                result = {"success": True, "skipped": True}
-            else:
-                result = issue_subscription(uid, devices, days)
-                app.logger.info(f"Выдача подписки по платежу {payment_id}: {result}")
+            result = issue_subscription(uid, devices, days)
+            app.logger.info(f"Выдача подписки по платежу {payment_id}: {result}")
+            if not result.get("success"):
+                app.logger.error(f"Выдача не удалась для {payment_id}: {result}")
+                return jsonify({"error": "issue_failed"}), 500
+            done_meta = dict(metadata)
+            done_meta["fulfilled"] = True
+            done_meta["granted_days"] = days
+            sb.table("payments").update({
+                "status": "succeeded",
+                "paid_at": datetime.now().isoformat(),
+                "metadata": done_meta,
+                "updated_at": datetime.now().isoformat(),
+            }).eq("provider_payment_id", payment_id).execute()
 
             # Записываем использование промокода (после успешной выдачи)
             if promo_id and result.get("success"):
@@ -4142,7 +4634,7 @@ def yookassa_webhook():
                     payment_no = None
 
                 # Уведомление админам о новой оплате + напоминание про чек
-                username_line = f"🏷 Username: @{username}\n" if username else ""
+                username_line = f"🏷 Username: @{_html.escape(str(username))}\n" if username else ""
                 payment_no_line = f"🔢 Платёж по счёту: <b>{_ru_ordinal(payment_no)}</b>\n" if payment_no else ""
                 admin_text = (
                     f"💰 <b>Новая оплата!</b>\n\n"
@@ -4150,8 +4642,8 @@ def yookassa_webhook():
                     f"{username_line}"
                     f"📦 {months_label}, {devices} уст.\n"
                     f"💵 Сумма: <b>{parsed['amount']} ₽</b>\n"
-                    f"📧 Email: <code>{email}</code>\n"
-                    f"🆔 Платёж: <code>{payment_id}</code>\n"
+                    f"📧 Email: <code>{_html.escape(str(email))}</code>\n"
+                    f"🆔 Платёж: <code>{_html.escape(str(payment_id))}</code>\n"
                     f"{payment_no_line}"
                     f"\n⚠️ Не забудь сформировать чек в «Мой налог»"
                 )
@@ -4161,6 +4653,8 @@ def yookassa_webhook():
                     app.logger.error(f"Не удалось уведомить суперадмина: {e}")
         except Exception as e:
             app.logger.error(f"Ошибка выдачи подписки по {payment_id}: {e}")
+            # 500 — ЮКасса повторит вебхук. fulfilled ещё не стоит, выдача произойдёт снова.
+            return jsonify({"error": "issue_failed"}), 500
 
     return jsonify({"ok": True}), 200
 
@@ -4171,6 +4665,24 @@ def yookassa_webhook():
 # ──────────────────────────────────────────────────────────────────────
 
 _CODE_SLUG_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$')
+
+# Страны для кнопки «Добавить сервер». Клиент шлёт только код.
+_INSTALL_COUNTRIES = {
+    "FI": ("Финляндия", "🇫🇮"), "NL": ("Нидерланды", "🇳🇱"), "DE": ("Германия", "🇩🇪"),
+    "SE": ("Швеция", "🇸🇪"), "FR": ("Франция", "🇫🇷"), "GB": ("Великобритания", "🇬🇧"),
+    "US": ("США", "🇺🇸"), "CA": ("Канада", "🇨🇦"), "ES": ("Испания", "🇪🇸"),
+    "IT": ("Италия", "🇮🇹"), "PL": ("Польша", "🇵🇱"), "CH": ("Швейцария", "🇨🇭"),
+    "AT": ("Австрия", "🇦🇹"), "NO": ("Норвегия", "🇳🇴"), "DK": ("Дания", "🇩🇰"),
+    "IE": ("Ирландия", "🇮🇪"), "BE": ("Бельгия", "🇧🇪"), "CZ": ("Чехия", "🇨🇿"),
+    "LV": ("Латвия", "🇱🇻"), "LT": ("Литва", "🇱🇹"), "EE": ("Эстония", "🇪🇪"),
+    "TR": ("Турция", "🇹🇷"), "AE": ("ОАЭ", "🇦🇪"), "JP": ("Япония", "🇯🇵"),
+    "SG": ("Сингапур", "🇸🇬"), "HK": ("Гонконг", "🇭🇰"), "KR": ("Ю.Корея", "🇰🇷"),
+    "IN": ("Индия", "🇮🇳"), "BR": ("Бразилия", "🇧🇷"), "AU": ("Австралия", "🇦🇺"),
+    "KZ": ("Казахстан", "🇰🇿"), "AM": ("Армения", "🇦🇲"), "GE": ("Грузия", "🇬🇪"),
+    "RU": ("Россия", "🇷🇺"), "UA": ("Украина", "🇺🇦"), "RS": ("Сербия", "🇷🇸"),
+    "RO": ("Румыния", "🇷🇴"), "BG": ("Болгария", "🇧🇬"), "HU": ("Венгрия", "🇭🇺"),
+    "PT": ("Португалия", "🇵🇹"), "GR": ("Греция", "🇬🇷"), "IS": ("Исландия", "🇮🇸"),
+}
 
 
 @app.route('/admin-api/install_server', methods=['POST', 'OPTIONS'])
@@ -4186,14 +4698,34 @@ def install_server_start():
         return make_response('', 204)
     try:
         data = request.json or {}
-        required = ["server_ip", "ssh_password", "country_name", "country_flag", "country_code", "code_slug"]
-        missing = [f for f in required if not data.get(f)]
-        if missing:
-            return jsonify({"success": False, "error": f"missing fields: {missing}"}), 400
-        # code_slug идёт в shell-команду (hostnamectl) на только что установленном сервере —
-        # допускаем только безопасный алфавит, никаких спецсимволов shell.
-        if not _CODE_SLUG_RE.match(data["code_slug"]):
-            return jsonify({"success": False, "error": "code_slug: только a-z, 0-9, дефис, 2-32 символа"}), 400
+        if not data.get("server_ip") or not data.get("ssh_password"):
+            return jsonify({"success": False, "error": "Нужны IP и пароль root"}), 400
+        # code_slug идёт в shell-команду (hostnamectl). Префикс by- — сервер обхода (gRPC).
+        if data.get("code_slug"):
+            if not data.get("country_name") or not data.get("country_flag") or not data.get("country_code"):
+                return jsonify({"success": False, "error": "missing country fields"}), 400
+            if not _CODE_SLUG_RE.match(data["code_slug"]):
+                return jsonify({"success": False, "error": "code_slug: только a-z, 0-9, дефис, 2-32 символа"}), 400
+        else:
+            cc = str(data.get("country_code") or "").upper()
+            country = _INSTALL_COUNTRIES.get(cc)
+            if not country:
+                return jsonify({"success": False, "error": "Выберите страну"}), 400
+            profile = (data.get("profile") or "normal").strip()
+            if profile not in ("normal", "bypass"):
+                return jsonify({"success": False, "error": "profile: normal или bypass"}), 400
+            name, flag = country
+            if profile == "bypass":
+                name = f"{name} · Обход"
+            suffix = uuid.uuid4().hex[:4]
+            slug = f"by-{cc.lower()}-{suffix}" if profile == "bypass" else f"{cc.lower()}-{suffix}"
+            data = dict(data)
+            data.update({
+                "country_code": cc,
+                "country_name": name,
+                "country_flag": flag,
+                "code_slug": slug,
+            })
 
         # Создаём запись в БД
         install_uuid = create_installation(
@@ -4233,14 +4765,7 @@ def install_server_status(install_uuid):
         r = sb.table("server_installations").select("*").eq("install_uuid", install_uuid).limit(1).execute()
         if not r.data:
             return jsonify({"success": False, "error": "not found"}), 404
-        row = r.data[0]
-        # Чувствительные поля не выводим целиком
-        # panel_password покажем только частично
-        if row.get("panel_password"):
-            pp = row["panel_password"]
-            row["panel_password_masked"] = pp[:3] + "***" + pp[-3:] if len(pp) > 6 else "***"
-        # private_key не выводим вообще
-        row.pop("private_key", None)
+        row = _strip_install_secrets(r.data[0])
 
         return jsonify({"success": True, "data": row})
     except Exception as e:
@@ -4794,12 +5319,14 @@ def _get_recipient_ids(audience, campaign_filter=None, target_user_id=None, targ
     all_ids = [u["user_id"] for u in all_users]
 
     if audience == "active":
-        subs_r = sb.table("subscriptions").select("user_id").eq("status", "active").execute()
-        active_set = {s["user_id"] for s in (subs_r.data or [])}
+        subs_r = sb.table("subscriptions").select("user_id,status,expires_at").eq("status", "active").execute()
+        now_live = datetime.utcnow()
+        active_set = {s["user_id"] for s in (subs_r.data or []) if subscription_is_live(s, now_live)}
         return [uid for uid in all_ids if uid in active_set]
     elif audience == "inactive":
-        subs_r = sb.table("subscriptions").select("user_id").eq("status", "active").execute()
-        active_set = {s["user_id"] for s in (subs_r.data or [])}
+        subs_r = sb.table("subscriptions").select("user_id,status,expires_at").eq("status", "active").execute()
+        now_live = datetime.utcnow()
+        active_set = {s["user_id"] for s in (subs_r.data or []) if subscription_is_live(s, now_live)}
         return [uid for uid in all_ids if uid not in active_set]
     elif audience == "expires_6h":
         from datetime import timedelta
@@ -4834,8 +5361,9 @@ def _get_recipient_ids(audience, campaign_filter=None, target_user_id=None, targ
         camp_users = [u["user_id"] for u in all_users if u.get("campaign_code")]
         if not camp_users:
             return []
-        subs_r = sb.table("subscriptions").select("user_id,status").execute()
-        active_set = {s["user_id"] for s in (subs_r.data or []) if s.get("status") == "active"}
+        subs_r = sb.table("subscriptions").select("user_id,status,expires_at").execute()
+        now_live = datetime.utcnow()
+        active_set = {s["user_id"] for s in (subs_r.data or []) if subscription_is_live(s, now_live)}
         had_sub_set = {s["user_id"] for s in (subs_r.data or [])}
         return [uid for uid in camp_users if uid in had_sub_set and uid not in active_set]
     else:  # all
@@ -5145,9 +5673,13 @@ def analytics_funnel():
         pay_r = pay_q.execute()
         paid = len({p["user_id"] for p in (pay_r.data or []) if p["user_id"] in uid_set})
 
-        # активная подписка сейчас
-        act_r = sb.table("subscriptions").select("user_id").eq("status", "active").execute()
-        active_now = len({s["user_id"] for s in (act_r.data or []) if s["user_id"] in uid_set})
+        # активная подписка сейчас — срок ещё не вышел
+        act_r = sb.table("subscriptions").select("user_id,status,expires_at").eq("status", "active").execute()
+        now_live = datetime.utcnow()
+        active_now = len({
+            s["user_id"] for s in (act_r.data or [])
+            if s["user_id"] in uid_set and subscription_is_live(s, now_live)
+        })
 
         def pct(n):
             return round(n / total_reg * 100, 1) if total_reg else 0
@@ -5576,6 +6108,8 @@ def db_proxy(table):
             out = r.data or []
             if table == "servers":
                 out = [_mask_server_secrets(s) for s in out]
+            elif table == "server_installations":
+                out = [_strip_install_secrets(s) for s in out]
             return jsonify({"success": True, "data": out})
 
         # ── POST: INSERT ──

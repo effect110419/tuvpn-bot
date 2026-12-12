@@ -436,6 +436,12 @@ const daysLeft = d => {
   if (!d) return 0;
   return Math.ceil((new Date(d) - Date.now()) / 1000 / 86400);
 };
+// Живая подписка: статус active и срок ещё не прошёл.
+// Строка со status=active и expires_at в прошлом — это ещё не выключенная истёкшая,
+// её нельзя считать в бейджах и KPI.
+function subIsLive(s) {
+  return !!(s && s.status === 'active' && daysLeft(s.expires_at) > 0);
+}
 
 const displayName = u => {
   if (!u) return '—';
@@ -1381,7 +1387,7 @@ function renderAll() {
 
 function renderNavCounts() {
   $('#navUsersCount').textContent = state.users.length;
-  $('#navSubsCount').textContent = state.subs.filter(s => s.status === 'active').length;
+  $('#navSubsCount').textContent = state.subs.filter(subIsLive).length;
   $('#navPaymentsCount').textContent = state.payments.length;
   $('#navPromosCount').textContent = state.promos.filter(p => p.is_active).length;
   $('#navRefsCount').textContent = state.refs.length;
@@ -1956,7 +1962,7 @@ function renderDashboard() {
   const revenueDelta = revenue30dPrev > 0 ? Math.round((revenue30d - revenue30dPrev) / revenue30dPrev * 100) : null;
 
   const receiptPending = succeeded.filter(p => p.receipt_status !== 'registered' && p.receipt_status !== 'not_required').length;
-  const activeSubs = state.subs.filter(s => s.status === 'active' && new Date(s.expires_at) > new Date()).length;
+  const activeSubs = state.subs.filter(subIsLive).length;
 
   const users30d = state.users.filter(u => (now - new Date(u.created_at)) < 30 * dayMs).length;
   const users30dPrev = state.users.filter(u => {
@@ -1978,9 +1984,9 @@ function renderDashboard() {
 
   // Expiring soon
   const expiring = state.subs
-    .filter(s => s.status === 'active')
+    .filter(subIsLive)
     .map(s => ({ ...s, dl: daysLeft(s.expires_at) }))
-    .filter(s => s.dl >= 0 && s.dl <= 3)
+    .filter(s => s.dl > 0 && s.dl <= 3)
     .sort((a, b) => a.dl - b.dl);
 
   // Recent payments
@@ -3215,7 +3221,7 @@ function renderServers() {
       </div>
       <div class="kpi">
         <div class="kpi-head"><span class="kpi-label">Активных подписок</span></div>
-        <div class="kpi-value num">${state.subs.filter(s => s.status === 'active').length}</div>
+        <div class="kpi-value num">${state.subs.filter(subIsLive).length}</div>
         <div class="kpi-foot"><span class="kpi-delta flat">клиентов на каждом</span></div>
       </div>
     </div>
@@ -3294,12 +3300,14 @@ function renderServerGrid() {
       <div class="srv-info">
         <div class="k">IP</div><div class="v">${esc(s.server_ip)}:${s.server_port || 443}</div>
         <div class="k">Inbound</div><div class="v">#${s.inbound_id ?? '—'}</div>
+        <div class="k">Режим</div><div class="v">${s.flow === 'grpc' ? 'обход глушилок' : 'обычный'}</div>
         <div class="k">SNI</div><div class="v">${esc(s.sni || '—')}</div>
         <div class="k">Отклик</div><div class="v">${respMs}</div>
         <div class="k">Проверено</div><div class="v">${s.last_check_at ? fmtTimeAgo(s.last_check_at) : 'никогда'}</div>
       </div>
 
       <div class="srv-foot srv-foot-wrap">
+        <button class="btn btn-primary btn-sm" data-act="profile">${s.flow === 'grpc' ? 'Сделать обычным' : 'Обход глушилок'}</button>
         <button class="btn btn-ghost btn-sm" data-act="check">${ICONS.refresh} Проверить</button>
         <button class="btn btn-ghost btn-sm" data-act="sync">${ICONS.refresh} Синхр.</button>
         <button class="btn btn-ghost btn-sm" data-act="cleanup" title="Удалить клиентов не в активных подписках (выровнять счётчик)">${ICONS.trash} Очистить</button>
@@ -3317,6 +3325,8 @@ function renderServerGrid() {
     const sid = card.dataset.sid;
     card.querySelector('[data-act="toggle"]').addEventListener('change', e => toggleServerActive(sid, e.target.checked));
     card.querySelector('[data-act="check"]').addEventListener('click', () => checkServer(sid));
+    const pb = card.querySelector('[data-act="profile"]');
+    if (pb) pb.addEventListener('click', () => switchServerProfile(sid));
     const sb = card.querySelector('[data-act="sync"]'); if (sb) sb.addEventListener('click', () => syncServer(sid));
     const cb = card.querySelector('[data-act="cleanup"]'); if (cb) cb.addEventListener('click', () => cleanupServer(sid));
     const ab = card.querySelector('[data-act="apply"]'); if (ab) ab.addEventListener('click', () => applyReality(sid));
@@ -3325,11 +3335,56 @@ function renderServerGrid() {
   });
 }
 
+async function switchServerProfile(sid) {
+  const s = state.servers.find(x => String(x.id) === String(sid));
+  if (!s) return;
+  const toBypass = s.flow !== 'grpc';
+  const ok = await showConfirm({
+    title: toBypass ? 'Сделать сервером обхода' : 'Вернуть обычный сервер',
+    message: toBypass
+      ? `«${s.country_name}» станет обходом.\n\nТелефон пойдёт на вход 153.51.177.109, а в интернет выйдет через этот сервер. В Happ он сменится после обновления подписки. Остальные страны не трогаются.`
+      : `«${s.country_name}» снова станет обычным.\n\nОбход на нём выключится. Happ подхватит это после обновления подписки.`,
+    okText: toBypass ? 'Включить обход' : 'Сделать обычным',
+  });
+  if (!ok) return;
+  toast('Переключаем сервер...', 'success', { duration: 2000 });
+  try {
+    const r = await proxy('/admin-api/servers/' + sid + '/profile', {
+      method: 'POST',
+      body: JSON.stringify({ profile: toBypass ? 'bypass' : 'normal' }),
+    });
+    if (!r.success) throw new Error(r.error || r.message || 'не переключился');
+    const fresh = await proxy('/admin-api/servers');
+    state.servers = fresh.servers || [];
+    renderServers();
+    toast(r.message || 'Готово');
+  } catch (e) {
+    toast(e.message || 'Ошибка', 'error');
+  }
+}
+
 function openServerModal(sid = null) {
   const isEdit = sid != null;
   $('#serverModalTitle').textContent = isEdit ? 'Редактировать сервер' : 'Добавить сервер';
   $('#srvDeleteBtn').style.display = isEdit ? 'inline-flex' : 'none';
   $('#srvId').value = sid || '';
+  const quick = $('#srvQuick');
+  const advanced = $('#srvAdvanced');
+  if (quick) quick.hidden = isEdit;
+  if (advanced) advanced.hidden = !isEdit;
+  const dst = $('#srvQuickCountry');
+  const src = $('#srvFlag');
+  if (dst && src && !dst.dataset.ready) {
+    dst.innerHTML = src.innerHTML;
+    dst.dataset.ready = '1';
+  }
+  const log = $('#srvInstallLog');
+  if (log) { log.hidden = true; log.textContent = ''; }
+  const submit = $('#serverSubmit');
+  if (submit) {
+    submit.disabled = false;
+    submit.textContent = isEdit ? 'Сохранить' : 'Установить';
+  }
 
   if (isEdit) {
     const s = state.servers.find(x => String(x.id) === String(sid));
@@ -3387,9 +3442,64 @@ function openServerModal(sid = null) {
   openModal('serverModal');
 }
 
+async function startServerInstall() {
+  const ip = ($('#srvQuickIp').value || '').trim();
+  const password = $('#srvQuickPass').value || '';
+  const port = parseInt($('#srvQuickPort').value, 10) || 22;
+  const opt = $('#srvQuickCountry').selectedOptions[0];
+  const country = opt && opt.dataset ? opt.dataset.cc : '';
+  const profile = $('#srvQuickProfile').value || 'normal';
+  if (!ip || !password) { toast('Нужны IP и пароль root', 'error'); return; }
+  if (!country || country === 'XX') { toast('Выберите страну', 'error'); return; }
+  const btn = $('#serverSubmit');
+  const log = $('#srvInstallLog');
+  btn.disabled = true;
+  btn.textContent = 'Ставим...';
+  log.hidden = false;
+  log.textContent = 'Подключаемся...';
+  try {
+    const started = await proxy('/admin-api/install_server', {
+      method: 'POST',
+      body: JSON.stringify({
+        server_ip: ip,
+        ssh_password: password,
+        ssh_port: port,
+        country_code: country,
+        profile,
+      }),
+    });
+    if (!started.success) throw new Error(started.error || 'не удалось начать установку');
+    const uuid = started.install_uuid;
+    for (let i = 0; i < 180; i++) {
+      await new Promise(r => setTimeout(r, 2000));
+      const st = await proxy('/admin-api/install_server/' + uuid + '/status');
+      const row = (st && st.data) || {};
+      const lines = Array.isArray(row.log_lines) ? row.log_lines.join('\n') : (typeof row.log_lines === 'string' ? row.log_lines : (row.current_step || ''));
+      log.textContent = lines || row.status || '...';
+      log.scrollTop = log.scrollHeight;
+      if (row.status === 'completed') {
+        const fresh = await proxy('/admin-api/servers');
+        state.servers = fresh.servers || [];
+        closeModal('serverModal');
+        renderServers();
+        renderNavCounts();
+        toast(profile === 'bypass' ? 'Сервер обхода добавлен' : 'Сервер добавлен');
+        return;
+      }
+      if (row.status === 'failed') throw new Error(row.error_message || 'установка упала');
+    }
+    throw new Error('Установка идёт дольше обычного. Статус смотри в журнале сервера.');
+  } catch (e) {
+    toast(e.message || 'Ошибка установки', 'error');
+    btn.disabled = false;
+    btn.textContent = 'Установить';
+  }
+}
+
 async function saveServer() {
   const sid = $('#srvId').value;
   const isEdit = !!sid;
+  if (!isEdit && $('#srvQuick') && !$('#srvQuick').hidden) return startServerInstall();
 
   const data = {
     code: $('#srvCode').value.trim(),

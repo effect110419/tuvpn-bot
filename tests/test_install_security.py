@@ -32,6 +32,59 @@ def test_code_slug_regex_rejects_dangerous_input(proxy, bad_slug):
     assert proxy._CODE_SLUG_RE.match(bad_slug) is None
 
 
+def test_rewrite_bypass_switches_grpc_and_drops_vision(proxy):
+    stream = {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+            "target": "www.wildberries.ru:443",
+            "serverNames": ["www.wildberries.ru"],
+            "settings": {"fingerprint": "chrome", "publicKey": "abc"},
+        },
+        "tcpSettings": {"header": {"type": "none"}},
+    }
+    settings = {"clients": [{"id": "u", "flow": "xtls-rprx-vision"}]}
+    server = {"short_id": "aabbccdd", "sni": "www.wildberries.ru"}
+    ss, st = proxy.rewrite_inbound_for_profile(stream, settings, server, "bypass")
+    assert ss["network"] == "xhttp"
+    assert ss["security"] == "none"
+    assert "tcpSettings" not in ss
+    assert ss["xhttpSettings"]["path"] == "/b/aabbccdd/"
+    assert ss["xhttpSettings"]["mode"] == "packet-up"
+    assert "flow" not in st["clients"][0]
+    assert ss["realitySettings"]["serverNames"] == ["www.wildberries.ru"]
+    ss2, st2 = proxy.rewrite_inbound_for_profile(ss, st, server, "normal")
+    assert ss2["network"] == "tcp"
+    assert ss2["security"] == "reality"
+    assert st2["clients"][0]["flow"] == "xtls-rprx-vision"
+
+
+def test_grpc_subscription_uses_relay_tls_front():
+    from subscription_generator import build_server_config
+    cfg = build_server_config({
+        "country_flag": "🇩🇪",
+        "country_name": "Германия · Обход",
+        "server_ip": "89.127.208.203",
+        "server_port": 9003,
+        "public_key": "abc",
+        "short_id": "aabbccdd",
+        "sni": "www.wildberries.ru",
+        "flow": "grpc",
+        "fingerprint": "firefox",
+    }, "11111111-1111-1111-1111-111111111111")
+    outbound = cfg["outbounds"][0]
+    nxt = outbound["settings"]["vnext"][0]
+    stream = outbound["streamSettings"]
+    assert nxt["address"] == "153.51.177.109"
+    assert nxt["port"] == 443
+    assert stream["security"] == "tls"
+    assert stream["network"] == "xhttp"
+    assert stream["xhttpSettings"]["mode"] == "packet-up"
+    assert stream["xhttpSettings"]["path"] == "/b/aabbccdd/"
+    assert stream["tlsSettings"]["serverName"] == "sub.tuvpn.ru"
+    assert "realitySettings" not in stream
+
+
 def test_install_server_rejects_invalid_code_slug(client, login_as, proxy):
     headers = login_as(proxy.SUPERADMIN_ID)
     r = client.post("/admin-api/install_server", headers=headers, json={

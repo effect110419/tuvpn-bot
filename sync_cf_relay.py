@@ -44,7 +44,7 @@ def build_config(clients: list) -> dict:
 
 def fetch_active_clients() -> list:
     sb = create_client(SUPABASE_URL, SUPABASE_KEY)
-    r = sb.table("subscriptions").select("user_id,sub_url,expires_at").eq("status", "active").execute()
+    r = sb.table("subscriptions").select("user_id,sub_url,expires_at,devices,status").eq("status", "active").execute()
     clients = []
     seen = set()
     for row in r.data or []:
@@ -58,16 +58,25 @@ def fetch_active_clients() -> list:
         expires_raw = row.get("expires_at")
         expire_ms = 0
         if expires_raw:
-            from datetime import datetime
+            from datetime import datetime, timezone
             try:
                 dt = datetime.fromisoformat(expires_raw.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if dt <= datetime.now(timezone.utc):
+                    continue
                 expire_ms = int(dt.timestamp() * 1000)
             except Exception:
-                expire_ms = 0
+                continue
+        try:
+            limit_ip = int(row.get("devices") or 1)
+        except (TypeError, ValueError):
+            limit_ip = 1
         clients.append({
             "id": client_uuid,
             "email": f"user_{row.get('user_id')}",
             "expiryTime": expire_ms,
+            "limitIp": max(1, limit_ip),
             "enable": True,
         })
     return clients

@@ -13,6 +13,30 @@ from routing_rules import (
 )
 
 
+# Телефон подключается к адресу в белом списке. Сертификат и SNI — sub.tuvpn.ru.
+BYPASS_FRONT_ADDR = "153.51.177.109"
+BYPASS_FRONT_HOST = "sub.tuvpn.ru"
+BYPASS_FRONT_PORT = 443
+BYPASS_SSH_PORT = 2222
+BYPASS_SSH_USER = "ubuntu"
+BYPASS_SSH_KEY = "/root/.ssh/bypass_front"
+
+
+def is_grpc_server(server: dict) -> bool:
+    """flow=grpc — обход через релейный TLS+gRPC, без Vision и без подмены SNI."""
+    return (server.get("flow") or "") == "grpc"
+
+
+def grpc_service_name(server: dict) -> str:
+    sid = "".join(ch for ch in str(server.get("short_id") or "x") if ch.isalnum()).lower()[:16] or "x"
+    return f"edge.v1.S{sid}"
+
+
+def bypass_path(server: dict) -> str:
+    sid = "".join(ch for ch in str(server.get("short_id") or "x") if ch.isalnum()).lower()[:16] or "x"
+    return f"/b/{sid}/"
+
+
 def build_server_config(server: dict, client_uuid: str) -> dict:
     """
     Собирает один JSON-конфиг для одного сервера (одной страны).
@@ -28,7 +52,7 @@ def build_server_config(server: dict, client_uuid: str) -> dict:
         "dns": _build_dns(),
         "inbounds": _build_inbounds(),
         "outbounds": _build_outbounds(server, client_uuid),
-        "routing": _build_routing(),
+        "routing": _build_routing(block_quic=is_grpc_server(server)),
         "policy": _build_policy(),
         "stats": {},
         "log": {"loglevel": "warning"},
@@ -45,6 +69,13 @@ def build_vless_uri(server: dict, client_uuid: str) -> str:
     ip = server["server_ip"]
     port = int(server["server_port"])
     remark = quote(f"{server['country_flag']} {server['country_name']}")
+    if is_grpc_server(server):
+        path = quote(bypass_path(server), safe="")
+        return (
+            f"vless://{client_uuid}@{BYPASS_FRONT_ADDR}:{BYPASS_FRONT_PORT}"
+            f"?type=xhttp&security=tls&path={path}&host={BYPASS_FRONT_HOST}&mode=packet-up"
+            f"&sni={BYPASS_FRONT_HOST}&fp=firefox&alpn=http/1.1#{remark}"
+        )
     if _is_ws_transport(server):
         host = server.get("sni") or ip
         fp = server.get("fingerprint") or "chrome"
@@ -122,7 +153,57 @@ def _is_ws_transport(server: dict) -> bool:
 
 
 def _build_outbounds(server: dict, client_uuid: str) -> list:
-    if _is_ws_transport(server):
+    if is_grpc_server(server):
+        proxy_outbound = {
+            "tag": "proxy",
+            "protocol": "vless",
+            "settings": {
+                "vnext": [{
+                    "address": BYPASS_FRONT_ADDR,
+                    "port": BYPASS_FRONT_PORT,
+                    "users": [{
+                        "id": client_uuid,
+                        "encryption": "none",
+                    }],
+                }],
+            },
+            "streamSettings": {
+                "network": "xhttp",
+                "security": "tls",
+                "xhttpSettings": {
+                    "path": bypass_path(server),
+                    "host": BYPASS_FRONT_HOST,
+                    "mode": "packet-up",
+                    "extra": {
+                        "uplinkHTTPMethod": "GET",
+                        "uplinkDataPlacement": "header",
+                        "scMaxEachPostBytes": 16384,
+                        "scMaxBufferedPosts": 30,
+                        "scMinPostsIntervalMs": "5-10",
+                        "xPaddingBytes": "100-1000",
+                        "xmux": {
+                            "maxConnections": 2,
+                            "cMaxReuseTimes": 0,
+                            "hKeepAlivePeriod": 0,
+                            "hMaxRequestTimes": "600-900",
+                            "hMaxReusableSecs": "1800-3000",
+                            "maxConcurrency": 0,
+                        },
+                    },
+                },
+                "tlsSettings": {
+                    "serverName": BYPASS_FRONT_HOST,
+                    "fingerprint": "firefox",
+                    "alpn": ["http/1.1"],
+                },
+                "sockopt": {
+                    "tcpKeepAliveIdle": 30,
+                    "tcpKeepAliveInterval": 10,
+                    "tcpUserTimeout": 15000,
+                },
+            },
+        }
+    elif _is_ws_transport(server):
         host = server.get("sni") or server["server_ip"]
         proxy_outbound = {
             "tag": "proxy",
@@ -179,10 +260,13 @@ def _build_outbounds(server: dict, client_uuid: str) -> list:
     ]
 
 
-def _build_routing() -> dict:
+def _build_routing(block_quic: bool = False) -> dict:
     rules = []
     # 1. DNS — через VPN
     rules.append({"outboundTag": "dns-out", "port": "53"})
+    # QUIC на 443 глушилки режут отдельно от TCP. На обходе его закрываем.
+    if block_quic:
+        rules.append({"outboundTag": "block", "network": "udp", "port": "443"})
     # 2. Блок
     if BLOCK_GEOSITE:
         rules.append({"outboundTag": "block", "domain": BLOCK_GEOSITE})
