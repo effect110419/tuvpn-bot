@@ -329,16 +329,42 @@ _CLIENT_UUID_RE = re.compile(
 
 
 def _parse_utc_naive(raw):
-    """ISO-дата в наивный UTC. Пустое и битое значение — None."""
+    """ISO-дата в наивный UTC. Пустое и битое значение — None.
+    Python 3.10 не читает долю секунды из 5 знаков и склейку без разделителя."""
     if not raw:
         return None
+    s = str(raw).strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    if len(s) > 10 and s[10].isdigit():
+        s = s[:10] + "T" + s[10:]
+    if "." in s:
+        head, rest = s.split(".", 1)
+        digits = []
+        tail = ""
+        for i, ch in enumerate(rest):
+            if ch.isdigit():
+                digits.append(ch)
+            else:
+                tail = rest[i:]
+                break
+        if digits:
+            s = head + "." + ("".join(digits) + "000000")[:6] + tail
     try:
-        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(s)
     except Exception:
         return None
     if dt.tzinfo is not None:
         dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
     return dt
+
+
+def _expire_unix(raw) -> int:
+    """Секунды Unix из даты подписки. В базе дата считается UTC, даже без пояса."""
+    exp = _parse_utc_naive(raw)
+    if not exp:
+        return 0
+    return int(exp.replace(tzinfo=timezone.utc).timestamp())
 
 
 def subscription_is_live(row, now=None) -> bool:
@@ -1198,7 +1224,8 @@ def xui_v3_bulk_sync(server, subs_list):
 
 
 def xui_add_client_on_server(server, client_uuid, uid, devices, expire_ms):
-    """Создаёт клиента на одном сервере. True если успешно."""
+    """Создаёт клиента на одном сервере. True если успешно.
+    Если UUID уже есть на панели, вторую запись не создаёт."""
     # v3 (Bearer-токен)
     if (server.get("api_token") or "").strip():
         ok, msg = xui_v3_add_client(server, client_uuid, uid, devices, expire_ms)
@@ -1213,6 +1240,10 @@ def xui_add_client_on_server(server, client_uuid, uid, devices, expire_ms):
     for attempt in range(2):
         try:
             session, server = _get_v2_session(server, force_relogin=(attempt > 0))
+            already, read_err = _fetch_panel_clients(server, session)
+            if not read_err and any(c.get("id") == client_uuid for c in (already or [])):
+                print(f"[{server.get('country_name')}] addClient {client_uuid[:8]} уже есть, вторую копию не создаю")
+                return True
             ts = int(datetime.utcnow().timestamp())
             client_obj = {
                 "id": client_uuid,
@@ -1273,10 +1304,12 @@ def xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms):
     for attempt in range(2):
         try:
             session, server = _get_v2_session(server, force_relogin=(attempt > 0))
+            already, read_err = _fetch_panel_clients(server, session)
+            existing = next((c for c in (already or []) if c.get("id") == client_uuid and c.get("email")), None) if not read_err else None
             ts = int(datetime.utcnow().timestamp())
             client_obj = {
                 "id": client_uuid,
-                "email": f"user_{uid}_{ts}",
+                "email": (existing or {}).get("email") or f"user_{uid}_{ts}",
                 "limitIp": devices,
                 "totalGB": 0,
                 "expiryTime": expire_ms,
@@ -1302,6 +1335,9 @@ def xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms):
             if result.get("success"):
                 print(f"[{server.get('country_name')}] updateClient {client_uuid[:8]} OK")
                 return True, None
+            if existing:
+                print(f"[{server.get('country_name')}] updateClient failed ({result.get('msg', '')}), клиент уже есть — новую копию не создаю")
+                return False, result.get("msg") or "updateClient не записал существующего клиента"
             print(f"[{server.get('country_name')}] updateClient failed ({result.get('msg', '')}) — trying addClient")
             add_ok = xui_add_client_on_server(server, client_uuid, uid, devices, expire_ms)
             add_reason = None if add_ok else f"updateClient: {result.get('msg', '?')}; addClient тоже не сработал"
@@ -1316,48 +1352,12 @@ def xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms):
 
 
 def xui_disable_client_on_server(server, client_uuid, enable=False):
-    """Включает или выключает клиента на сервере (enable: True/False)."""
-    if (server.get("api_token") or "").strip():
-        session, url, iid, obj = xui_v3_read_inbound(server)
-        if obj is None:
-            return False
-        settings_raw = obj.get("settings", "{}")
-        try:
-            settings = json.loads(settings_raw) if isinstance(settings_raw, str) else (settings_raw or {})
-        except Exception:
-            settings = {}
-        found = False
-        for c in settings.get("clients", []):
-            if c.get("id") == client_uuid:
-                c["enable"] = bool(enable)
-                found = True
-                break
-        if not found:
-            return False
-        obj["settings"] = json.dumps(settings)
-        ok, _msg = xui_v3_write_inbound(session, url, iid, obj)
-        return ok
+    """Включает или выключает клиента. Успех проверяется повторным чтением панели."""
     try:
-        session, srv = xui_session(server)
-        url = srv["panel_url"].rstrip("/")
-        r = session.get(f"{url}/xui/API/inbounds/list", timeout=10)
-        data = r.json()
-        for inbound in data.get("obj", []):
-            if int(inbound.get("id", 0)) != int(srv["inbound_id"]):
-                continue
-            settings_raw = inbound.get("settings", "{}")
-            settings = settings_raw if isinstance(settings_raw, dict) else json.loads(settings_raw)
-            for c in settings.get("clients", []):
-                if c.get("id") == client_uuid:
-                    c["enable"] = enable
-                    payload = {
-                        "id": int(srv["inbound_id"]),
-                        "settings": json.dumps({"clients": [c]}),
-                    }
-                    r2 = session.post(f"{url}/panel/api/inbounds/updateClient/{client_uuid}", json=payload, timeout=15)
-                    result = r2.json()
-                    return result.get("success", False)
-        return False
+        ok, err = _set_client_enabled(server, client_uuid, bool(enable))
+        if not ok:
+            print(f"[{server.get('country_name', '?')}] disable_client: {err}")
+        return ok
     except Exception as e:
         print(f"[{server.get('country_name', '?')}] disable_client error: {e}")
         return False
@@ -1577,6 +1577,8 @@ def track_device(client_uuid: str, client_ip: str, user_agent: str,
         if not sub_q.data:
             return {"allowed": False, "reason": "subscription_not_found", "device_id": None}
         sub = sub_q.data[0]
+        if not subscription_is_live(sub):
+            return {"allowed": False, "reason": "subscription_not_found", "device_id": None}
         user_id = sub["user_id"]
         device_limit = int(sub.get("devices") or 1)
 
@@ -1756,9 +1758,9 @@ def subscription(client_uuid):
 
     if is_audit:
         # Просто убеждаемся что подписка существует, затем отдаём конфиги
-        chk = (sb.table("subscriptions").select("user_id")
+        chk = (sb.table("subscriptions").select("user_id,status,expires_at")
                .eq("status", "active").like("sub_url", f"%/sub/{client_uuid}").limit(1).execute())
-        if not chk.data:
+        if not chk.data or not subscription_is_live(chk.data[0]):
             return Response("Subscription not found", status=404)
     else:
         # Регистрация устройства / проверка лимита
@@ -1817,7 +1819,15 @@ def subscription(client_uuid):
     if CF_UNIVERSAL_ENABLED:
         servers = [CF_UNIVERSAL_SERVER] + servers
 
-    expire_ts = get_client_expire(client_uuid)
+    expire_ts = 0
+    try:
+        exp_row = (sb.table("subscriptions").select("expires_at")
+                   .like("sub_url", f"%/sub/{client_uuid}")
+                   .order("expires_at", desc=True).limit(1).execute())
+        if exp_row.data:
+            expire_ts = _expire_unix(exp_row.data[0].get("expires_at"))
+    except Exception as e:
+        app.logger.error(f"sub expire header {client_uuid[:8]}: {e}")
     common_headers = {
         "profile-title": "TuVPN",
         "profile-update-interval": "1",
@@ -2216,9 +2226,10 @@ def issue_subscription(uid: int, devices: int, days: int) -> dict:
                     if cur_row.data:
                         cur_exp_raw = cur_row.data[0]["expires_at"]
                         is_active = cur_row.data[0]["status"] == "active"
-                        cur_exp = (datetime.fromisoformat(cur_exp_raw.replace("Z", "+00:00")).replace(tzinfo=None)
-                                   if cur_exp_raw else now)
-                        # Продлеваем от текущей даты истечения только если подписка ещё активна
+                        cur_exp = _parse_utc_naive(cur_exp_raw) if cur_exp_raw else now
+                        if cur_exp is None:
+                            cur_exp = now
+                        # Продлеваем от текущей даты истечения только если подписка ещё действует
                         base = cur_exp if (is_active and cur_exp > now) else now
                     else:
                         base = now
@@ -2330,12 +2341,15 @@ def apply_referral_bonus(user_id: int, days: int, reason: str):
         
         if existing.data:
             sub = existing.data[0]
-            new_expires = datetime.fromisoformat(sub["expires_at"].replace("Z", "+00:00")) + timedelta(days=days)
-            expires_str = new_expires.isoformat().replace("+00:00", "Z")
+            current = _parse_utc_naive(sub.get("expires_at"))
+            if current is None:
+                raise ValueError(f"не читается срок подписки: {sub.get('expires_at')}")
+            new_expires = current + timedelta(days=days)
+            expires_str = new_expires.isoformat()
             
             client_uuid = sub["sub_url"].split("/sub/")[-1] if "/sub/" in sub.get("sub_url", "") else str(uuid.uuid4())
             
-            expire_ms = int(new_expires.timestamp() * 1000)
+            expire_ms = int(new_expires.replace(tzinfo=timezone.utc).timestamp() * 1000)
             devices_count = sub.get("devices", 1)
             for server in servers:
                 xui_update_client_on_server(server, client_uuid, user_id, devices_count, expire_ms)  # fire-and-forget, (ok, reason) не нужны здесь
@@ -2788,6 +2802,565 @@ def admin_notify_user_endpoint():
         return jsonify({"success": False, "error": _err(e)}), 500
 
 
+def _parse_expiry_dt(exp_raw):
+    """Дата из подписки. В базе иногда склеено «2026-05-2717:44:13» без разделителя."""
+    if not exp_raw:
+        return datetime.utcnow() + timedelta(days=30)
+    s = str(exp_raw).strip().replace("Z", "")
+    s = s.split("+")[0].strip()
+    if len(s) > 10 and s[10] in " T":
+        s = s[:10] + "T" + s[11:]
+    elif len(s) > 10 and s[10].isdigit():
+        s = s[:10] + "T" + s[10:]
+    date_part, sep, time_part = s.partition("T")
+    y, m, d = (int(x) for x in date_part.split("-"))
+    if not sep or not time_part:
+        return datetime(y, m, d)
+    hh, mm, ss = (int(x) for x in time_part.split(".")[0].split(":"))
+    return datetime(y, m, d, hh, mm, ss)
+
+
+def _subscription_is_live(row, now=None) -> bool:
+    """Действующая подписка: статус active и срок ещё не вышел."""
+    if not row or row.get("status") != "active" or not row.get("expires_at"):
+        return False
+    now = now or datetime.utcnow()
+    try:
+        return _parse_expiry_dt(row.get("expires_at")) > now
+    except Exception:
+        return False
+
+
+def _uuid_from_sub(row) -> str:
+    url = (row or {}).get("sub_url") or ""
+    return url.split("/sub/")[-1].strip() if "/sub/" in url else ""
+
+
+def _uid_from_client_email(email):
+    text = str(email or "")
+    if not text.startswith("user_"):
+        return None
+    head = text[5:].split("_", 1)[0]
+    return int(head) if head.isdigit() else None
+
+
+def _non_live_enabled_copies(clients, live_uuids):
+    """Включённые копии, чей UUID не принадлежит действующей подписке."""
+    live = set(live_uuids or [])
+    return [
+        c for c in (clients or [])
+        if c.get("id") and c.get("id") not in live and c.get("enable", True) is not False
+    ]
+
+
+def _disable_non_live_copies(session, server, copies):
+    """Гасит переданные копии. На новых панелях один UUID записан несколько раз,
+    поэтому выключение идёт по email каждой копии."""
+    from urllib.parse import quote
+    url = server["panel_url"].rstrip("/")
+    iid = int(server["inbound_id"])
+    turned = 0
+    failed_uuids = []
+    by_uuid = {}
+    for copy in copies:
+        by_uuid.setdefault(copy.get("id"), []).append(copy)
+    for cid, group in by_uuid.items():
+        pending = []
+        for copy in group:
+            email = copy.get("email")
+            if not email:
+                pending.append(copy)
+                continue
+            try:
+                r = session.post(
+                    f"{url}/panel/api/clients/update/{quote(email, safe='')}",
+                    json={"enable": False},
+                    timeout=15,
+                )
+                ok = r.status_code == 200 and (r.json() or {}).get("success", True) is not False
+            except Exception:
+                ok = False
+            if ok:
+                turned += 1
+            else:
+                pending.append(copy)
+        if not pending:
+            continue
+        target = dict(group[0])
+        target["enable"] = False
+        payload = {"id": iid, "settings": json.dumps({"clients": [target]})}
+        try:
+            r = session.post(f"{url}/panel/api/inbounds/updateClient/{cid}", json=payload, timeout=15)
+            if r.status_code == 200 and (r.json() or {}).get("success", True) is not False:
+                turned += len(pending)
+            else:
+                failed_uuids.append(cid)
+        except Exception:
+            failed_uuids.append(cid)
+    return turned, failed_uuids
+
+
+def _pick_clients_to_keep(clients, live_uuids):
+    """По одной включённой записи на каждый UUID действующей подписки.
+    Остальные копии и чужие UUID в список не входят."""
+    live = set(live_uuids or [])
+    best = {}
+    for client in clients or []:
+        cid = client.get("id")
+        if cid not in live:
+            continue
+        prev = best.get(cid)
+        prev_on = bool(prev) and prev.get("enable", True) is not False
+        cur_on = client.get("enable", True) is not False
+        if prev is None or (cur_on and not prev_on):
+            best[cid] = client
+    kept = []
+    for client in best.values():
+        row = dict(client)
+        row["enable"] = True
+        kept.append(row)
+    return kept
+
+
+def _live_client_uuids():
+    """UUID подписок, которым доступ положен прямо сейчас."""
+    now = datetime.utcnow()
+    uuids = set()
+    for row in _load_subscription_rows():
+        if not _subscription_is_live(row, now):
+            continue
+        uuid = _uuid_from_sub(row)
+        if uuid:
+            uuids.add(uuid)
+    return uuids
+
+
+def retain_live_clients_on_server(server, live_uuids, apply=False):
+    """Оставляет на панели только клиентов с действующей подпиской, по одной копии.
+    Пустой список действующих подписок панель не трогает."""
+    name = server.get("country_name") or server.get("code") or "?"
+    if not live_uuids:
+        return {"server": name, "error": "нет действующих подписок, панель не трогаю"}
+    session, server = xui_session(server)
+    url = server["panel_url"].rstrip("/")
+    iid = int(server["inbound_id"])
+    clients, err = _fetch_panel_clients(server, session)
+    if err:
+        return {"server": name, "error": err}
+    clients = clients or []
+    kept = _pick_clients_to_keep(clients, live_uuids)
+    present_live = {c.get("id") for c in clients if c.get("id") in live_uuids}
+    kept_ids = {c.get("id") for c in kept}
+    if present_live - kept_ids:
+        return {"server": name, "error": "фильтр потерял действующего клиента"}
+    if clients and not kept:
+        return {"server": name, "error": "после фильтра не осталось клиентов", "before_rows": len(clients)}
+    result = {
+        "server": name,
+        "before_rows": len(clients),
+        "before_unique": len({c.get("id") for c in clients if c.get("id")}),
+        "keep": len(kept),
+        "remove_rows": len(clients) - len(kept),
+    }
+    if not apply or result["remove_rows"] == 0:
+        result["applied"] = False
+        return result
+    # Новые панели не подхватывают clients из записи всего inbound и могут
+    # вернуть старый список поверх удалений. Лишние записи снимаем по email.
+    from urllib.parse import quote
+    keep_emails = {c.get("email") for c in kept if c.get("email")}
+    leftovers = [
+        c for c in clients
+        if c.get("email") and (c.get("id") not in live_uuids or c.get("email") not in keep_emails)
+    ]
+    deleted = 0
+    for client in leftovers:
+        email = quote(client["email"], safe="")
+        try:
+            resp = session.post(f"{url}/panel/api/clients/del/{email}", timeout=15)
+            ok_del = resp.status_code == 200 and (resp.json() or {}).get("success")
+        except Exception:
+            ok_del = False
+        if ok_del:
+            deleted += 1
+        else:
+            result["delete_errors"] = result.get("delete_errors", 0) + 1
+    fresh, read_err = _fetch_panel_clients(server, session)
+    if read_err:
+        result["error"] = read_err
+        return result
+    fresh_ids = {c.get("id") for c in (fresh or []) if c.get("id")}
+    extra_left = [i for i in fresh_ids if i not in live_uuids]
+    if extra_left and result.get("before_rows") == result.get("before_unique"):
+        loaded, load_err = _load_inbound(server)
+        if load_err:
+            result["error"] = load_err
+            return result
+        session, url, iid, obj = loaded
+        settings_raw = obj.get("settings", "{}")
+        settings = json.loads(settings_raw) if isinstance(settings_raw, str) else (settings_raw or {})
+        settings["clients"] = kept
+        obj["settings"] = json.dumps(settings)
+        ok, msg = _save_inbound(server, session, url, iid, obj)
+        if not ok:
+            result["error"] = msg
+            return result
+        fresh, read_err = _fetch_panel_clients(server)
+        if read_err:
+            result["error"] = read_err
+            return result
+        fresh_ids = {c.get("id") for c in (fresh or []) if c.get("id")}
+        extra_left = [i for i in fresh_ids if i not in live_uuids]
+    result["after_unique"] = len(fresh_ids)
+    result["after_rows"] = len(fresh or [])
+    result["extra_left"] = len(extra_left)
+    result["live_missing"] = len([i for i in present_live if i not in fresh_ids])
+    result["deleted_by_email"] = deleted
+    result["applied"] = True
+    return result
+
+
+def _client_copies(clients, client_uuid):
+    return [c for c in clients or [] if c.get("id") == client_uuid]
+
+
+def _client_is_enabled(clients, client_uuid) -> bool:
+    """Включён, если включена хотя бы одна копия. На новых панелях один UUID
+    бывает записан несколько раз, и первая копия уже может быть выключена."""
+    return any(c.get("enable", True) is not False for c in _client_copies(clients, client_uuid))
+
+
+def _set_client_enabled(server, client_uuid, enabled=True):
+    """Включает или выключает клиента. Успех только если повторное чтение это подтверждает.
+    Выключение гасит каждую копию с этим UUID. Если копий нет — тоже успех."""
+    session, server = xui_session(server)
+    clients, err = _fetch_panel_clients(server, session)
+    if err:
+        return False, err
+    copies = _client_copies(clients, client_uuid)
+    if not copies:
+        if not enabled:
+            return True, None
+        return False, "клиента нет на панели"
+    if not enabled and not _client_is_enabled(clients, client_uuid):
+        return True, None
+    url = server["panel_url"].rstrip("/")
+    iid = int(server["inbound_id"])
+    targets = copies if not enabled else copies[:1]
+    for target in targets:
+        if not enabled and target.get("enable", True) is False:
+            continue
+        email = target.get("email")
+        if email:
+            try:
+                session.post(
+                    f"{url}/panel/api/clients/update/{email}",
+                    json={"enable": bool(enabled)},
+                    timeout=15,
+                )
+            except Exception:
+                pass
+    target = dict(copies[0])
+    target["enable"] = bool(enabled)
+    payload = {"id": iid, "settings": json.dumps({"clients": [target]})}
+    try:
+        r = session.post(f"{url}/panel/api/inbounds/updateClient/{client_uuid}", json=payload, timeout=15)
+        if r.status_code == 404 and target.get("email"):
+            r = session.post(
+                f"{url}/panel/api/clients/update/{target['email']}",
+                json={"enable": bool(enabled)},
+                timeout=15,
+            )
+    except Exception as e:
+        return False, str(e)[:120]
+    fresh, read_err = _fetch_panel_clients(server)
+    if read_err:
+        return False, read_err
+    turned = _client_is_enabled(fresh, client_uuid)
+    if bool(enabled):
+        return (True, None) if turned else (False, "панель не включила клиента")
+    return (True, None) if not turned else (False, "панель не выключила клиента")
+
+
+def _enable_client_on_panel(server, client_uuid):
+    return _set_client_enabled(server, client_uuid, True)
+
+
+def _clients_from_panel_body(data, inbound_id: int):
+    """Достаёт клиентов inbound из ответа get или list. None — этого inbound в ответе нет."""
+    if not isinstance(data, dict):
+        return None
+    obj = data.get("obj")
+    if isinstance(obj, dict):
+        inbounds = [obj]
+    elif isinstance(obj, list):
+        inbounds = [
+            ib for ib in obj
+            if isinstance(ib, dict) and int(ib.get("id") or 0) == int(inbound_id)
+        ]
+    else:
+        return None
+    for inb in inbounds:
+        if isinstance(obj, dict) and int(inb.get("id") or 0) not in (0, int(inbound_id)):
+            continue
+        st = inb.get("settings")
+        if isinstance(st, str):
+            st = json.loads(st) if st.strip() else {}
+        elif not isinstance(st, dict):
+            st = {}
+        return st.get("clients") or []
+    return None
+
+
+def _fetch_panel_clients(server, session=None):
+    """Читает клиентов панели. Новые 3X-UI больше не отдают /xui/API/inbounds/list:
+    пустой 404 ломает json() с «Expecting value: line 1 column 1»."""
+    if session is None:
+        session, server = xui_session(server)
+    url = server["panel_url"].rstrip("/")
+    iid = int(server["inbound_id"])
+    last = "панель не ответила"
+    for path in (f"/panel/api/inbounds/get/{iid}", "/panel/api/inbounds/list"):
+        try:
+            r = session.get(f"{url}{path}", timeout=12)
+        except Exception as e:
+            last = str(e)[:120]
+            continue
+        text = r.text or ""
+        if r.status_code != 200 or not text.strip():
+            last = f"HTTP {r.status_code}, пустой ответ"
+            continue
+        try:
+            data = r.json()
+        except Exception:
+            last = f"HTTP {r.status_code}, не JSON"
+            continue
+        clients = _clients_from_panel_body(data, iid)
+        if clients is not None:
+            return clients, None
+        last = "inbound не найден"
+    return None, last
+
+
+def _problems_for_subscription(client_uuid, server_states, expired: bool):
+    """Сверяет UUID с уже скачанными списками клиентов. Панель с ошибкой сюда не входит:
+    её сбой общий, а не проблема конкретного человека."""
+    problems = []
+    if expired:
+        problems.append({"kind": "expired", "server_id": None, "server_name": None, "text": "Подписка просрочена"})
+    if not client_uuid:
+        problems.append({"kind": "no_uuid", "server_id": None, "server_name": None, "text": "В подписке нет UUID"})
+        return problems
+    for state in server_states:
+        if state.get("error"):
+            continue
+        enabled = state["clients"].get(client_uuid)
+        if enabled is None:
+            problems.append({
+                "kind": "missing",
+                "server_id": state["id"],
+                "server_name": state["name"],
+                "text": "Клиент не найден",
+            })
+        elif enabled is False:
+            problems.append({
+                "kind": "disabled",
+                "server_id": state["id"],
+                "server_name": state["name"],
+                "text": "Клиент отключён",
+            })
+    return problems
+
+
+def _audit_reason(row, now) -> str:
+    """Почему включённый клиент не должен иметь доступ."""
+    if not row:
+        return "На панели включён клиент, подписки с этим UUID нет"
+    exp = None
+    try:
+        if row.get("expires_at"):
+            exp = _parse_expiry_dt(row.get("expires_at"))
+    except Exception:
+        exp = None
+    when = exp.strftime("%d.%m.%Y") if exp else "не читается"
+    if row.get("status") == "active" and exp and exp <= now:
+        return f"Срок вышел {when}, в базе подписка всё ещё активна"
+    if row.get("status") == "active":
+        return "Подписка числится активной, но срок не читается"
+    return f"Подписка закрыта, срок был {when}, клиент на панели всё ещё включён"
+
+
+def _load_subscription_rows():
+    rows = []
+    start = 0
+    page = 1000
+    while True:
+        chunk = (sb.table("subscriptions").select("id,user_id,sub_url,expires_at,status")
+                 .range(start, start + page - 1).execute().data or [])
+        rows.extend(chunk)
+        if len(chunk) < page:
+            break
+        start += page
+    return rows
+
+
+def _audit_all_active():
+    """Две разные проверки.
+
+    Действующая подписка (статус active и срок впереди) — клиент должен быть включён
+    на каждом сервере. Если его нет, это чинится.
+
+    Все остальные включённые клиенты и незакрытые просроченные записи — лишний доступ.
+    Их чинить нельзя, их надо выключать.
+    """
+    now = datetime.utcnow()
+    subs = _load_subscription_rows()
+    by_uuid = {}
+    live_by_user = {}
+    for row in subs:
+        uuid = _uuid_from_sub(row)
+        if uuid:
+            prev = by_uuid.get(uuid)
+            if prev is None or _subscription_is_live(row, now) or (
+                not _subscription_is_live(prev, now)
+                and (row.get("expires_at") or "") > (prev.get("expires_at") or "")
+            ):
+                by_uuid[uuid] = row
+        if _subscription_is_live(row, now):
+            prev_live = live_by_user.get(row.get("user_id"))
+            if prev_live is None or (row.get("expires_at") or "") > (prev_live.get("expires_at") or ""):
+                live_by_user[row["user_id"]] = row
+
+    server_states = []
+    enabled_where = {}
+    email_of = {}
+    for server in get_active_servers():
+        clients, err = _fetch_panel_clients(server)
+        index = {}
+        if not err:
+            for client in clients or []:
+                cid = client.get("id")
+                if not cid:
+                    continue
+                on = client.get("enable", True) is not False
+                index[cid] = on or index.get(cid, False)
+                if index[cid]:
+                    places = enabled_where.setdefault(cid, [])
+                    sid = server.get("id")
+                    if not any(p["id"] == sid for p in places):
+                        places.append({
+                            "id": sid,
+                            "name": server.get("country_name") or server.get("code"),
+                        })
+                    if client.get("email"):
+                        email_of.setdefault(cid, client.get("email"))
+        server_states.append({
+            "id": server.get("id"),
+            "name": server.get("country_name") or server.get("code"),
+            "code": server.get("code"),
+            "error": err,
+            "clients": index,
+            "client_count": len(index),
+        })
+
+    live_uuids = {u for u in (_uuid_from_sub(s) for s in live_by_user.values()) if u}
+    gaps = []
+    for uid, sub in live_by_user.items():
+        problems = _problems_for_subscription(_uuid_from_sub(sub), server_states, False)
+        if problems:
+            gaps.append({"user_id": uid, "problems": problems})
+
+    unjustified = {}
+
+    def _bucket(uid, uuid, reason):
+        key = uid if uid else f"uuid:{uuid}"
+        bucket = unjustified.get(key)
+        if bucket is None:
+            bucket = {"user_id": uid, "client_uuid": uuid, "reason": reason, "problems": []}
+            unjustified[key] = bucket
+        return bucket
+
+    for uuid, places in enabled_where.items():
+        if uuid in live_uuids:
+            continue
+        owner = by_uuid.get(uuid)
+        uid = owner.get("user_id") if owner else _uid_from_client_email(email_of.get(uuid))
+        reason = _audit_reason(owner, now)
+        bucket = _bucket(uid, uuid, reason)
+        for place in places:
+            bucket["problems"].append({
+                "kind": "still_enabled",
+                "server_id": place["id"],
+                "server_name": place["name"],
+                "text": "Клиент включён",
+            })
+
+    for row in subs:
+        if row.get("status") != "active" or _subscription_is_live(row, now):
+            continue
+        uid = row.get("user_id")
+        if uid in live_by_user:
+            continue
+        uuid = _uuid_from_sub(row)
+        bucket = _bucket(uid, uuid, _audit_reason(row, now))
+        if not any(p.get("kind") == "db_open" for p in bucket["problems"]):
+            bucket["problems"].insert(0, {
+                "kind": "db_open",
+                "server_id": None,
+                "server_name": "База",
+                "text": bucket["reason"],
+            })
+
+    uids = [u for u in {*(g["user_id"] for g in gaps), *(b["user_id"] for b in unjustified.values() if b["user_id"])}]
+    briefs = {}
+    for i in range(0, len(uids), 200):
+        chunk_ids = uids[i:i + 200]
+        if not chunk_ids:
+            continue
+        rows = (sb.table("users").select("user_id,username,first_name,last_name")
+                .in_("user_id", chunk_ids).execute().data or [])
+        for user in rows:
+            briefs[user["user_id"]] = user
+
+    def _with_name(item):
+        user = briefs.get(item.get("user_id")) or {}
+        item["username"] = user.get("username")
+        item["first_name"] = user.get("first_name")
+        item["last_name"] = user.get("last_name")
+        return item
+
+    gap_users = [_with_name(row) for row in gaps]
+    extra_users = [_with_name(row) for row in unjustified.values() if row["problems"]]
+    gap_users.sort(key=lambda row: (-len(row["problems"]), row["user_id"] or 0))
+    extra_users.sort(key=lambda row: (-len(row["problems"]), row["user_id"] or 0))
+    panels = [
+        {"id": s["id"], "name": s["name"], "code": s["code"], "error": s["error"], "clients": s["client_count"]}
+        for s in server_states
+    ]
+    return {
+        "checked": len(live_by_user),
+        "with_problems": len(gap_users),
+        "unjustified_count": len(extra_users),
+        "panels": panels,
+        "gaps": gap_users,
+        "unjustified": extra_users,
+        "users": gap_users,
+        "ts": now.isoformat() + "Z",
+    }
+
+
+@app.route('/admin-api/user_audit_all', methods=['GET', 'OPTIONS'])
+@require_perm("view_users")
+def user_audit_all():
+    """Действующие подписки с дырами на серверах и клиенты, которым доступ уже не положен."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    try:
+        return jsonify({"success": True, **_audit_all_active()})
+    except Exception as e:
+        return jsonify({"success": False, "error": _err(e)}), 500
+
+
 def _build_audit_report(uid):
     """Полная диагностика пользователя. Возвращает словарь report."""
     import requests as _req
@@ -2824,11 +3397,12 @@ def _build_audit_report(uid):
         if ref_user_r.data:
             referrer = ref_user_r.data[0]
 
-    # UUID клиента
-    client_uuid = None
-    if active_sub:
-        sub_url_str = active_sub.get("sub_url", "")
-        client_uuid = sub_url_str.split("/sub/")[-1] if "/sub/" in sub_url_str else None
+    live = _subscription_is_live(active_sub, now)
+    client_uuid = _uuid_from_sub(active_sub) if active_sub else ""
+    if not client_uuid:
+        client_uuid = (user.get("client_uuid") or "").strip()
+    if not client_uuid and all_subs:
+        client_uuid = _uuid_from_sub(all_subs[0])
 
     def _check_server(server):
         code = server.get("code", "?")
@@ -2847,27 +3421,21 @@ def _build_audit_report(uid):
             return check
         try:
             t0 = datetime.utcnow()
-            session, _ = xui_session(server)
-            url = server["panel_url"].rstrip("/")
-            r = session.get(f"{url}/xui/API/inbounds/list", timeout=10)
+            clients, err = _fetch_panel_clients(server)
             check["response_ms"] = int((datetime.utcnow() - t0).total_seconds() * 1000)
-            for inb in r.json().get("obj", []):
-                if int(inb.get("id", 0)) != int(server["inbound_id"]):
-                    continue
-                settings_raw = inb.get("settings", "{}")
-                settings = settings_raw if isinstance(settings_raw, dict) else json.loads(settings_raw)
-                for c in settings.get("clients", []):
-                    if c.get("id") == client_uuid:
-                        check["found"] = True
-                        check["enabled"] = c.get("enable", True)
-                        exp_ms = c.get("expiryTime", 0)
-                        check["expiry_ms"] = exp_ms or 0
-                        if exp_ms:
-                            exp_dt = datetime.fromtimestamp(exp_ms / 1000)
-                            check["expiry"] = exp_dt.isoformat()
-                            check["expiry_human"] = "до " + exp_dt.strftime("%d.%m.%Y")
-                        break
-                if check["found"]:
+            if err:
+                check["error"] = err[:100]
+                return check
+            for c in clients or []:
+                if c.get("id") == client_uuid:
+                    check["found"] = True
+                    check["enabled"] = c.get("enable", True)
+                    exp_ms = c.get("expiryTime", 0)
+                    check["expiry_ms"] = exp_ms or 0
+                    if exp_ms:
+                        exp_dt = datetime.fromtimestamp(exp_ms / 1000)
+                        check["expiry"] = exp_dt.isoformat()
+                        check["expiry_human"] = "до " + exp_dt.strftime("%d.%m.%Y")
                     break
         except Exception as e:
             check["error"] = str(e)[:100]
@@ -2898,10 +3466,16 @@ def _build_audit_report(uid):
         except Exception as e:
             sub_url_check = {"url": sub_url, "status_code": None, "response_ms": None, "valid_json": False, "error": _err(e)[:80]}
 
-    # Оценка (score) и проблемы
+    still_on = [
+        c["code"] for c in server_checks
+        if c.get("found") and c.get("enabled") is not False and not c.get("error")
+    ]
     issues = []
-    if not active_sub:
-        issues.append("Нет активной подписки")
+    if not live:
+        if still_on:
+            issues.append("Клиент всё ещё включён на серверах: " + ", ".join(still_on))
+        if active_sub:
+            issues.append("Срок подписки вышел, а запись в базе всё ещё активна")
     else:
         found_anywhere = any(c.get("found") for c in server_checks)
         if not found_anywhere and server_checks:
@@ -2917,17 +3491,13 @@ def _build_audit_report(uid):
             issues.append(f"sub_url вернул HTTP {sub_url_check.get('status_code', '?')}")
         elif sub_url_check and sub_url_check.get("error"):
             issues.append(f"sub_url недоступен: {sub_url_check['error'][:60]}")
-        exp_raw = active_sub.get("expires_at")
-        if exp_raw:
-            try:
-                exp = datetime.fromisoformat(exp_raw.replace("Z", "+00:00")).replace(tzinfo=None)
-                days_left = (exp - now).days
-                if days_left < 0:
-                    issues.append("Подписка просрочена (expires_at в прошлом)")
-                elif days_left <= 3:
-                    issues.append(f"Подписка истекает через {days_left} дн.")
-            except Exception:
-                pass
+        try:
+            exp = _parse_expiry_dt(active_sub.get("expires_at"))
+            days_left = (exp - now).days
+            if 0 <= days_left <= 3:
+                issues.append(f"Подписка истекает через {days_left} дн.")
+        except Exception:
+            pass
 
     score = "ok" if not issues else ("warn" if len(issues) == 1 else "error")
 
@@ -2944,6 +3514,8 @@ def _build_audit_report(uid):
         "referrer": referrer,
         "score": score,
         "issues": issues,
+        "subscription_live": live,
+        "can_cut": (not live) and bool(still_on or active_sub),
         "ts": now.isoformat() + "Z",
     }
 
@@ -2963,6 +3535,216 @@ def user_audit(uid):
         return jsonify({"success": False, "error": _err(e)}), 500
 
 
+def _cut_unjustified_access(uid=None, only_uuid=None):
+    """Выключает клиентов без действующей подписки и закрывает просроченные записи.
+    UUID действующей подписки не трогает."""
+    now = datetime.utcnow()
+    live_uuids = set()
+    stale_ids = []
+    uuids = set()
+    if only_uuid:
+        uuids.add(only_uuid.strip())
+    if uid:
+        rows = sb.table("subscriptions").select("id,user_id,sub_url,expires_at,status").eq("user_id", uid).execute().data or []
+        user_rows = sb.table("users").select("client_uuid").eq("user_id", uid).limit(1).execute().data or []
+        if user_rows and user_rows[0].get("client_uuid"):
+            uuids.add(user_rows[0]["client_uuid"])
+        for row in rows:
+            uuid = _uuid_from_sub(row)
+            if uuid:
+                uuids.add(uuid)
+            if _subscription_is_live(row, now) and uuid:
+                live_uuids.add(uuid)
+            elif row.get("status") == "active":
+                stale_ids.append(row["id"])
+    to_disable = [u for u in uuids if u and u not in live_uuids]
+    if only_uuid and only_uuid.strip() in live_uuids:
+        return False, "Этот UUID принадлежит действующей подписке, отключать его нельзя", False
+    turned_off = 0
+    failed = []
+    for server in get_active_servers():
+        name = server.get("country_name") or server.get("code") or "?"
+        clients, err = _fetch_panel_clients(server)
+        if err:
+            failed.append(f"{name}: {err}")
+            continue
+        for uuid in to_disable:
+            if not _client_is_enabled(clients, uuid):
+                continue
+            ok, why = _set_client_enabled(server, uuid, False)
+            if ok:
+                turned_off += 1
+            else:
+                failed.append(f"{name}: {why}")
+    closed = 0
+    for sub_id in stale_ids:
+        sb.table("subscriptions").update({"status": "inactive"}).eq("id", sub_id).execute()
+        closed += 1
+    if failed and turned_off == 0 and closed == 0:
+        return False, failed[0][:180], False
+    parts = []
+    if turned_off:
+        parts.append(f"выключено на серверах: {turned_off}")
+    if closed:
+        parts.append(f"закрыто просроченных подписок: {closed}")
+    if live_uuids:
+        parts.append("действующая подписка не тронута")
+    if not parts:
+        parts.append("лишнего доступа уже не было")
+    if failed:
+        parts.append("ошибки: " + "; ".join(failed)[:140])
+    return True, ", ".join(parts), bool(turned_off or closed)
+
+
+@app.route('/admin-api/user_cut_access', methods=['POST', 'OPTIONS'])
+@require_perm("edit_users")
+def user_cut_access():
+    """Забрать VPN у того, кому он не положен: выключить клиента и закрыть просроченную подписку."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    data = request.get_json(silent=True) or {}
+    uid = data.get("user_id")
+    only_uuid = (data.get("client_uuid") or "").strip()
+    try:
+        uid = int(uid) if uid else None
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "Некорректный user_id"}), 400
+    if not uid and not only_uuid:
+        return jsonify({"success": False, "error": "Нужен user_id или UUID клиента"}), 400
+    try:
+        ok, message, changed = _cut_unjustified_access(uid, only_uuid or None)
+    except Exception as e:
+        app.logger.exception("user_cut_access uid=%s", uid)
+        return jsonify({"success": False, "error": "Не удалось отключить доступ. Подробности в журнале proxy."}), 500
+    if not ok:
+        return jsonify({"success": False, "error": message}), 400
+    return jsonify({"success": True, "message": message, "changed": changed})
+
+
+_cut_all_jobs = {}
+_cut_all_lock = threading.Lock()
+
+
+def _cut_all_unjustified(progress=None):
+    """Выключает на всех панелях клиентов без действующей подписки и закрывает просроченные записи.
+    UUID действующей подписки не трогает. Каждая панель читается один раз."""
+    now = datetime.utcnow()
+    subs = _load_subscription_rows()
+    live_uuids = set()
+    stale_ids = []
+    for row in subs:
+        if _subscription_is_live(row, now):
+            uuid = _uuid_from_sub(row)
+            if uuid:
+                live_uuids.add(uuid)
+        elif row.get("status") == "active":
+            stale_ids.append(row["id"])
+
+    servers = get_active_servers()
+    turned_off = 0
+    failed = []
+    for index, server in enumerate(servers, start=1):
+        name = server.get("country_name") or server.get("code") or "?"
+        if progress:
+            progress(f"{name} · {index}/{len(servers)}")
+        try:
+            session, server = xui_session(server)
+            clients, err = _fetch_panel_clients(server, session)
+        except Exception as e:
+            failed.append(f"{name}: {e}")
+            continue
+        if err:
+            failed.append(f"{name}: {err}")
+            continue
+        copies = _non_live_enabled_copies(clients, live_uuids)
+        if not copies:
+            continue
+        turned, bad = _disable_non_live_copies(session, server, copies)
+        turned_off += turned
+        fresh, read_err = _fetch_panel_clients(server, session)
+        if read_err:
+            failed.append(f"{name}: не удалось перечитать панель")
+            continue
+        left = _non_live_enabled_copies(fresh, live_uuids)
+        if left:
+            failed.append(f"{name}: осталось включённых {len({c.get('id') for c in left})}")
+        elif bad:
+            failed.append(f"{name}: часть копий не выключилась")
+
+    closed = 0
+    for sub_id in stale_ids:
+        sb.table("subscriptions").update({"status": "inactive"}).eq("id", sub_id).execute()
+        closed += 1
+    parts = []
+    if turned_off:
+        parts.append(f"выключено копий: {turned_off}")
+    if closed:
+        parts.append(f"закрыто просроченных подписок: {closed}")
+    if not parts:
+        parts.append("лишнего доступа уже не было")
+    if failed:
+        parts.append("ошибки: " + "; ".join(failed)[:180])
+    return {
+        "message": ", ".join(parts),
+        "changed": bool(turned_off or closed),
+        "turned_off": turned_off,
+        "closed": closed,
+        "failed": failed[:8],
+    }
+
+
+def _cut_all_job(job_id):
+    def progress(text):
+        with _cut_all_lock:
+            job = _cut_all_jobs.get(job_id)
+            if job and job.get("status") == "running":
+                job["progress"] = text
+    try:
+        result = _cut_all_unjustified(progress)
+        with _cut_all_lock:
+            job = _cut_all_jobs.get(job_id)
+            if job:
+                job.update({"status": "done", **result})
+    except Exception as e:
+        app.logger.exception("user_cut_access_all")
+        with _cut_all_lock:
+            job = _cut_all_jobs.get(job_id)
+            if job:
+                job.update({"status": "error", "error": "Не удалось отключить список. Подробности в журнале proxy."})
+
+
+@app.route('/admin-api/user_cut_access_all', methods=['POST', 'OPTIONS'])
+@require_perm("edit_users")
+def user_cut_access_all():
+    """Отключить всех, кому VPN уже не положен. Действующие подписки не трогает."""
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    with _cut_all_lock:
+        for job_id, job in _cut_all_jobs.items():
+            if job.get("status") == "running":
+                return jsonify({"success": True, "job_id": job_id, "status": "running"})
+        job_id = uuid.uuid4().hex[:12]
+        _cut_all_jobs[job_id] = {"status": "running", "progress": "Начинаем"}
+        if len(_cut_all_jobs) > 20:
+            for old in list(_cut_all_jobs)[:-20]:
+                if _cut_all_jobs[old].get("status") != "running":
+                    _cut_all_jobs.pop(old, None)
+    threading.Thread(target=_cut_all_job, args=(job_id,), daemon=True).start()
+    return jsonify({"success": True, "job_id": job_id, "status": "running"})
+
+
+@app.route('/admin-api/user_cut_access_all/<job_id>', methods=['GET', 'OPTIONS'])
+@require_perm("edit_users")
+def user_cut_access_all_status(job_id):
+    if request.method == 'OPTIONS':
+        return make_response('', 204)
+    with _cut_all_lock:
+        job = dict(_cut_all_jobs.get(job_id) or {})
+    if not job:
+        return jsonify({"success": False, "error": "Задача не найдена"}), 404
+    return jsonify({"success": True, **job})
+
+
 @app.route('/admin-api/user_fix/<int:uid>/<int:srv_id>', methods=['POST', 'OPTIONS'])
 @require_perm("edit_users")
 def fix_user_on_server(uid, srv_id):
@@ -2970,29 +3752,51 @@ def fix_user_on_server(uid, srv_id):
     if request.method == 'OPTIONS':
         return make_response('', 204)
     try:
-        sub_r = sb.table("subscriptions").select("*").eq("user_id", uid).eq("status", "active").limit(1).execute()
-        if not sub_r.data:
-            return jsonify({"success": False, "error": "no active subscription"}), 404
-        sub = sub_r.data[0]
+        rows = sb.table("subscriptions").select("*").eq("user_id", uid).eq("status", "active").execute().data or []
+        sub = next((row for row in rows if _subscription_is_live(row)), None)
+        if not sub:
+            return jsonify({
+                "success": False,
+                "error": "Подписка не действует: срок вышел или она закрыта. Включать серверы такому пользователю нельзя.",
+            }), 400
         client_uuid = sub.get("sub_url", "").split("/sub/")[-1] if "/sub/" in sub.get("sub_url", "") else None
         if not client_uuid:
             return jsonify({"success": False, "error": "no client_uuid"}), 400
         devices = int(sub.get("devices") or 1)
         exp_raw = sub.get("expires_at")
-        exp_dt = datetime.fromisoformat(exp_raw.replace("Z", "+00:00")).replace(tzinfo=None) if exp_raw else (datetime.utcnow() + timedelta(days=30))
+        try:
+            exp_dt = _parse_expiry_dt(exp_raw)
+        except Exception:
+            return jsonify({
+                "success": False,
+                "error": "Не удалось прочитать дату окончания подписки. Открой пользователя и проверь срок.",
+            }), 400
         expire_ms = int(exp_dt.timestamp() * 1000)
         srv_r = sb.table("servers").select("*").eq("id", srv_id).limit(1).execute()
         if not srv_r.data:
             return jsonify({"success": False, "error": "server not found"}), 404
         server = srv_r.data[0]
         ok, reason = xui_update_client_on_server(server, client_uuid, uid, devices, expire_ms)
-        if ok:
-            return jsonify({"success": True, "message": "Клиент синхронизирован"})
-        # В тост — короткая суть, полный текст всегда есть в journalctl
-        short_reason = (reason or "причина не определена")[:160]
-        return jsonify({"success": False, "error": short_reason})
+        clients, read_err = _fetch_panel_clients(server)
+        visible = (not read_err) and any(c.get("id") == client_uuid for c in (clients or []))
+        if not visible:
+            add_ok = xui_add_client_on_server(server, client_uuid, uid, devices, expire_ms)
+            clients, read_err = _fetch_panel_clients(server)
+            visible = (not read_err) and any(c.get("id") == client_uuid for c in (clients or []))
+            if not visible:
+                why = read_err or reason or ("добавление не удалось" if not add_ok and not ok else "клиент на панели не появился")
+                return jsonify({"success": False, "error": (why or "клиент на панели не появился")[:160]})
+        if not _client_is_enabled(clients, client_uuid):
+            turned_on, enable_err = _enable_client_on_panel(server, client_uuid)
+            if not turned_on:
+                return jsonify({
+                    "success": False,
+                    "error": (enable_err or "Клиент есть на сервере, но панель оставила его выключенным")[:160],
+                })
+        return jsonify({"success": True, "message": "Клиент синхронизирован"})
     except Exception as e:
-        return jsonify({"success": False, "error": _err(e)}), 500
+        app.logger.exception("user_fix uid=%s srv=%s", uid, srv_id)
+        return jsonify({"success": False, "error": "Не удалось починить клиента на этом сервере. Подробности в журнале proxy."}), 500
 
 
 @app.route('/admin-api/user_devices/<int:uid>/<int:dev_id>', methods=['DELETE', 'OPTIONS'])

@@ -12,6 +12,109 @@ import pytest
 from tests.conftest import db_result
 
 
+def test_clients_from_new_panel_get_and_legacy_list(proxy):
+    got = proxy._clients_from_panel_body({
+        "success": True,
+        "obj": {"id": 1, "settings": '{"clients": [{"id": "u1"}]}'},
+    }, 1)
+    assert got == [{"id": "u1"}]
+    listed = proxy._clients_from_panel_body({
+        "obj": [
+            {"id": 2, "settings": {"clients": [{"id": "other"}]}},
+            {"id": 1, "settings": {"clients": [{"id": "u1"}]}},
+        ],
+    }, 1)
+    assert listed == [{"id": "u1"}]
+    assert proxy._clients_from_panel_body({"obj": []}, 1) is None
+
+
+def test_mass_audit_skips_healthy_and_dead_panel(proxy):
+    states = [
+        {"id": 1, "name": "Финляндия", "error": None, "clients": {"u1": True}},
+        {"id": 6, "name": "Великобритания", "error": "HTTP 404, пустой ответ", "clients": {}},
+    ]
+    assert proxy._problems_for_subscription("u1", states, False) == []
+    missing = proxy._problems_for_subscription("nope", states, False)
+    assert missing == [{
+        "kind": "missing", "server_id": 1, "server_name": "Финляндия", "text": "Клиент не найден",
+    }]
+    disabled = proxy._problems_for_subscription("u1", [
+        {"id": 1, "name": "Финляндия", "error": None, "clients": {"u1": False}},
+    ], True)
+    assert [p["kind"] for p in disabled] == ["expired", "disabled"]
+
+
+def test_parse_expiry_accepts_glued_datetime(proxy):
+    dt = proxy._parse_expiry_dt("2026-05-2717:44:13.48798")
+    assert (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second) == (2026, 5, 27, 17, 44, 13)
+    assert proxy._parse_expiry_dt("2026-05-27T17:44:13Z").hour == 17
+
+
+def test_parse_utc_naive_accepts_short_fraction_on_py310(proxy):
+    dt = proxy._parse_utc_naive("2026-12-20T17:44:13.46798")
+    assert dt is not None
+    assert (dt.year, dt.month, dt.day) == (2026, 12, 20)
+    assert proxy._parse_utc_naive("2026-05-2717:44:13.46798") is not None
+    assert proxy.subscription_is_live(
+        {"status": "active", "expires_at": "2027-01-01T00:00:00.46798"},
+        __import__("datetime").datetime(2026, 12, 15),
+    ) is True
+
+
+def test_expire_unix_treats_naive_as_utc(proxy):
+    from datetime import datetime, timezone
+    raw = "2026-06-01T12:00:00.46798"
+    parsed = proxy._parse_utc_naive(raw)
+    assert parsed is not None
+    assert (parsed.year, parsed.month, parsed.day, parsed.hour) == (2026, 6, 1, 12)
+    assert proxy._expire_unix(raw) == int(datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc).timestamp())
+    assert proxy._expire_unix("2026-06-0112:00:00") == proxy._expire_unix("2026-06-01T12:00:00")
+    clients = [
+        {"id": "live", "email": "a", "enable": False},
+        {"id": "live", "email": "b", "enable": True},
+        {"id": "dead", "email": "c", "enable": True},
+    ]
+    kept = proxy._pick_clients_to_keep(clients, {"live"})
+    assert len(kept) == 1
+    assert kept[0]["email"] == "b"
+    assert kept[0]["enable"] is True
+
+
+def test_non_live_enabled_copies_skip_live_and_already_off(proxy):
+    clients = [
+        {"id": "live", "enable": True},
+        {"id": "off", "enable": False},
+        {"id": "stale", "enable": True},
+        {"id": "stale", "enable": True, "email": "user_1_2"},
+    ]
+    copies = proxy._non_live_enabled_copies(clients, {"live"})
+    assert [c.get("email") for c in copies] == [None, "user_1_2"]
+    assert proxy._non_live_enabled_copies(clients, {"live", "stale"}) == []
+
+
+def test_duplicate_client_counts_as_enabled_until_every_copy_is_off(proxy):
+    copies = [
+        {"id": "u", "enable": False},
+        {"id": "u", "enable": True},
+    ]
+    assert proxy._client_is_enabled(copies, "u") is True
+    assert proxy._client_is_enabled([{"id": "u", "enable": False}, {"id": "u", "enable": False}], "u") is False
+    assert proxy._client_is_enabled([], "u") is False
+
+
+def test_expired_glued_subscription_is_not_live(proxy):
+    from datetime import datetime
+    now = datetime(2026, 12, 15, 12, 0, 0)
+    glued = {"status": "active", "expires_at": "2026-05-2717:44:13.46798"}
+    future = {"status": "active", "expires_at": "2027-01-01T00:00:00"}
+    closed = {"status": "inactive", "expires_at": "2027-01-01T00:00:00"}
+    assert proxy._subscription_is_live(glued, now) is False
+    assert proxy._subscription_is_live(future, now) is True
+    assert proxy._subscription_is_live(closed, now) is False
+    assert "Срок вышел" in proxy._audit_reason(glued, now)
+    assert proxy._uid_from_client_email("user_512656153_170000") == 512656153
+
+
 def test_code_slug_regex_accepts_valid(proxy):
     assert proxy._CODE_SLUG_RE.match("de-2")
     assert proxy._CODE_SLUG_RE.match("fi")

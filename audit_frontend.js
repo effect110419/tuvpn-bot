@@ -19,8 +19,8 @@ function _auditScoreBadge(score) {
   return '<span class="tag">?</span>';
 }
 
-function _auditServerRow(chk, uid) {
-  const needFix = chk.error || !chk.found || chk.enabled === false || (chk.expire_diff_hours && chk.expire_diff_hours > 168);
+function _auditServerRow(chk, uid, allowFix) {
+  const needFix = allowFix && (chk.error || !chk.found || chk.enabled === false || (chk.expire_diff_hours && chk.expire_diff_hours > 168));
   const fixBtn = needFix
     ? `<button class="btn btn-primary btn-sm aud-fix-btn"
          data-uid="${uid}" data-srvid="${chk.server_id}"
@@ -35,6 +35,14 @@ function _auditServerRow(chk, uid) {
       <span class="tag tag-red">Ошибка панели</span>
       <span class="aud-srv-detail" style="flex:1">${esc(chk.error.slice(0,80))}</span>
       ${fixBtn}
+    </div>`;
+  }
+  if (!allowFix) {
+    const open = chk.found && chk.enabled !== false;
+    return `<div class="aud-srv-row ${open ? 'aud-srv-error' : 'aud-srv-ok'}">
+      <span class="aud-srv-name">${esc(chk.server_name)}</span>
+      <span class="tag ${open ? 'tag-red' : 'tag-green'}">${open ? 'Включён без подписки' : 'Доступа нет'}</span>
+      <span style="flex:1"></span>
     </div>`;
   }
   if (!chk.found) {
@@ -112,15 +120,221 @@ function renderAudit() {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
           Запустить диагностику
         </button>
+        <button class="btn btn-ghost" id="auditAllBtn" style="width:100%;margin-top:8px">
+          Проверить всех активных
+        </button>
       </div>
     </div>
     <div id="auditResult"></div>
+    <div id="auditAllResult"></div>
   `;
   $('#auditRunBtn').addEventListener('click', runAudit);
+  const allBtn = $('#auditAllBtn');
+  if (allBtn) allBtn.addEventListener('click', runAuditAll);
   attachUserSuggest($('#auditUidInput'));
   $('#auditUidInput').addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.defaultPrevented) runAudit();
   });
+}
+
+function _auditPersonName(u) {
+  const name = [u.first_name, u.last_name].filter(Boolean).join(' ');
+  if (name && u.username) return `${name} · @${u.username}`;
+  return name || (u.username ? `@${u.username}` : `ID ${u.user_id}`);
+}
+
+function renderAuditAll(data, host) {
+  const panels = data.panels || [];
+  const gaps = data.gaps || data.users || [];
+  const extra = data.unjustified || [];
+  const panelLine = panels.map(p => p.error
+    ? `<span class="tag tag-red">${esc(p.name)}: ${esc(String(p.error).slice(0, 80))}</span>`
+    : `<span class="tag tag-green">${esc(p.name)} · ${p.clients}</span>`
+  ).join(' ');
+
+  function person(u) {
+    return `
+      <div class="aud-all-user" data-uid="${u.user_id || ''}" style="padding:10px 0;border-top:1px solid var(--bg-3)">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+          <b>${esc(_auditPersonName(u))}</b>
+          <span class="mono" style="color:var(--fg-3)">${u.user_id || '—'}</span>
+          ${u.user_id ? `<button type="button" class="btn btn-ghost btn-sm aud-all-open" data-uid="${u.user_id}" style="margin-left:auto">Открыть</button>` : ''}
+        </div>
+        ${u.reason ? `<div class="muted" style="margin-bottom:6px">${esc(u.reason)}</div>` : ''}
+        ${(u.problems || []).map(p => `
+          <div class="aud-srv-row" data-kind="${esc(p.kind)}" data-srvid="${p.server_id || ''}" style="margin-left:0">
+            <span class="aud-srv-name">${esc(p.server_name || 'Подписка')}</span>
+            <span class="tag tag-red">${esc(p.text)}</span>
+            <span style="flex:1"></span>
+            ${p.kind === 'missing' || p.kind === 'disabled'
+              ? `<button type="button" class="btn btn-primary btn-sm aud-all-fix" data-uid="${u.user_id}" data-srvid="${p.server_id}">Починить</button>`
+              : ''}
+          </div>`).join('')}
+        ${(u.problems || []).some(p => p.kind === 'still_enabled' || p.kind === 'db_open')
+          ? `<div style="margin-top:8px"><button type="button" class="btn btn-danger btn-sm aud-all-cut" data-uid="${u.user_id || ''}" data-uuid="${esc(u.client_uuid || '')}">Отключить доступ</button></div>`
+          : ''}
+      </div>`;
+  }
+
+  host.innerHTML = `
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-body" style="padding:12px 16px">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">${panelLine || '<span class="muted">Нет серверов</span>'}</div>
+        <div class="muted" style="margin-top:8px">Действующих подписок: ${data.checked}. Чинить нужно только их. Остальных, у кого VPN ещё включён или подписка не закрылась после срока, — отключать.</div>
+      </div>
+    </div>
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head">
+        <div class="card-title">Действующая подписка, клиента нет на сервере</div>
+        <div style="font-size:14px;color:var(--fg-3)">${gaps.length}</div>
+      </div>
+      <div class="card-body" style="padding:12px 16px">
+        ${gaps.length === 0
+          ? '<div class="muted">У действующих подписок клиенты на панелях на месте.</div>'
+          : gaps.map(person).join('')}
+      </div>
+    </div>
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head">
+        <div class="card-title">Доступа быть не должно</div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <span style="font-size:14px;color:var(--fg-3)">${extra.length}</span>
+          ${extra.length ? '<button type="button" class="btn btn-danger btn-sm" id="auditCutAllBtn">Отключить всех из списка</button>' : ''}
+        </div>
+      </div>
+      <div class="card-body" style="padding:12px 16px">
+        ${extra.length === 0
+          ? '<div class="muted">Просроченных и чужих включённых клиентов нет.</div>'
+          : extra.map(person).join('')}
+      </div>
+    </div>`;
+  host.querySelectorAll('.aud-all-open').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const inp = $('#auditUidInput');
+      if (inp) inp.value = btn.dataset.uid;
+      const resultEl = $('#auditResult');
+      if (resultEl) resultEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      runAudit();
+    });
+  });
+  host.querySelectorAll('.aud-all-fix').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const uid = btn.dataset.uid;
+      const srvId = btn.dataset.srvid;
+      btn.disabled = true;
+      btn.textContent = '…';
+      try {
+        const resp = await proxy(`/admin-api/user_fix/${uid}/${srvId}`, { method: 'POST' });
+        if (!resp.success) throw new Error(resp.error || 'не вышло');
+        toast(resp.message || 'Готово', 'success');
+        const row = btn.closest('.aud-srv-row');
+        if (row) row.remove();
+        const box = btn.closest('.aud-all-user');
+        if (box && !box.querySelector('.aud-all-fix')) box.remove();
+      } catch (e) {
+        toast(e.message, 'error');
+        btn.disabled = false;
+        btn.textContent = 'Починить';
+      }
+    });
+  });
+  host.querySelectorAll('.aud-all-cut').forEach(btn => {
+    btn.addEventListener('click', () => _cutAccess(btn.dataset.uid, btn.dataset.uuid, btn, () => {
+      const box = btn.closest('.aud-all-user');
+      if (box) box.remove();
+    }));
+  });
+  const cutAllBtn = host.querySelector('#auditCutAllBtn');
+  if (cutAllBtn) cutAllBtn.addEventListener('click', () => _cutAllAccess(cutAllBtn, extra.length));
+}
+
+async function _cutAllAccess(btn, count) {
+  const ok = await showConfirm({
+    title: 'Отключить всех из списка',
+    message: `Выключить VPN у всех ${count} из списка «Доступа быть не должно» и закрыть просроченные подписки?\nДействующие оплаченные подписки это не трогает.`,
+    okText: 'Отключить всех',
+    cancelText: 'Отмена',
+    danger: true,
+  });
+  if (!ok) return;
+  btn.disabled = true;
+  const prev = btn.textContent;
+  btn.textContent = 'Отключаем…';
+  const started = Date.now();
+  try {
+    const start = await proxy('/admin-api/user_cut_access_all', { method: 'POST', body: '{}' });
+    if (!start.success) throw new Error(start.error || 'не вышло');
+    for (;;) {
+      if (Date.now() - started > 10 * 60 * 1000) throw new Error('Слишком долго. Обнови страницу и проверь список.');
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      const st = await proxy(`/admin-api/user_cut_access_all/${start.job_id}`);
+      if (!st.success) throw new Error(st.error || 'не вышло');
+      if (st.status === 'running') {
+        btn.textContent = st.progress ? `Отключаем… ${st.progress}` : 'Отключаем…';
+        continue;
+      }
+      if (st.status === 'error') throw new Error(st.error || 'не вышло');
+      toast(st.message || 'Готово', st.changed ? 'success' : 'error');
+      runAuditAll();
+      return;
+    }
+  } catch (e) {
+    toast(e.message, 'error');
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+}
+
+async function _cutAccess(uid, uuid, btn, onDone) {
+  const ok = await showConfirm({
+    title: 'Отключить доступ',
+    message: 'Выключить VPN и закрыть просроченную подписку?\nДействующую оплаченную подписку это не трогает.',
+    okText: 'Отключить',
+    cancelText: 'Отмена',
+    danger: true,
+  });
+  if (!ok) return;
+  btn.disabled = true;
+  const prev = btn.textContent;
+  btn.textContent = '…';
+  try {
+    const resp = await proxy('/admin-api/user_cut_access', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: uid ? Number(uid) : null, client_uuid: uuid || '' }),
+    });
+    if (!resp.success) throw new Error(resp.error || 'не вышло');
+    if (!resp.changed) {
+      toast(resp.message || 'Клиент на панели всё ещё включён', 'error');
+      btn.disabled = false;
+      btn.textContent = prev;
+      return;
+    }
+    toast(resp.message || 'Доступ отключён', 'success');
+    if (onDone) onDone();
+  } catch (e) {
+    toast(e.message, 'error');
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+}
+
+async function runAuditAll() {
+  const btn = $('#auditAllBtn');
+  const host = $('#auditAllResult');
+  if (!host) return;
+  btn.disabled = true;
+  btn.textContent = 'Проверяем всех…';
+  host.innerHTML = `<div class="aud-loading"><div class="spinner" style="width:22px;height:22px;border:2px solid var(--bg-3);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;display:inline-block;margin-right:10px"></div>Снимаем списки клиентов с панелей…</div>`;
+  try {
+    const resp = await proxy('/admin-api/user_audit_all');
+    if (!resp.success) throw new Error(resp.error || 'unknown');
+    renderAuditAll(resp, host);
+  } catch (e) {
+    host.innerHTML = `<div class="card" style="border-color:var(--red)"><div class="card-body" style="padding:18px;color:var(--red)">Ошибка: ${esc(e.message)}</div></div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Проверить всех активных';
+  }
 }
 
 async function runAudit() {
@@ -181,6 +395,7 @@ function renderAuditReport(r, host) {
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-success btn-sm" id="auditGrantBtn">${ICONS.calendar} Выдать/продлить</button>
+        ${r.can_cut ? `<button class="btn btn-danger btn-sm" id="auditCutBtn">Отключить доступ</button>` : ''}
         <button class="btn btn-ghost btn-sm" id="auditRefreshBtn">${ICONS.refresh} Перепроверить</button>
       </div>
     </div>
@@ -235,7 +450,7 @@ function renderAuditReport(r, host) {
       <div class="card-body" style="padding:12px 16px" id="auditSrvList">
         ${r.server_checks.length===0
           ? '<div class="muted" style="text-align:center;padding:12px">Нет активных серверов или UUID не определён</div>'
-          : r.server_checks.map(c => _auditServerRow(c, r.uid)).join('')}
+          : r.server_checks.map(c => _auditServerRow(c, r.uid, r.subscription_live === true)).join('')}
       </div>
     </div>
 
@@ -344,6 +559,8 @@ function renderAuditReport(r, host) {
     if (inp) inp.value = String(r.uid);
     runAudit();
   });
+  const cutBtn = host.querySelector('#auditCutBtn');
+  if (cutBtn) cutBtn.addEventListener('click', () => _cutAccess(r.uid, '', cutBtn, () => runAudit()));
 
   // Кнопки «Починить»
   host.querySelectorAll('.aud-fix-btn').forEach(btn => {

@@ -2,8 +2,13 @@
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="theme-color" content="#12141d">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0e1412">
+<meta name="color-scheme" content="dark light">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="TuVPN">
 <title>TuVPN — Admin</title>
 <script>
 // Применяем сохранённую тему СИНХРОННО до рендера CSS — иначе будет вспышка тёмной/светлой темы при загрузке.
@@ -11,10 +16,14 @@
   try {
     var t = localStorage.getItem('tuvpn_theme');
     if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', t === 'light' ? '#eef3f1' : '#0e1412');
   } catch (e) {}
 })();
 </script>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%237c8cff'/%3E%3Cstop offset='100%25' stop-color='%23c893ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='7' fill='url(%23g)'/%3E%3Ctext x='16' y='23' text-anchor='middle' fill='white' font-family='system-ui,sans-serif' font-weight='800' font-size='19'%3ET%3C/text%3E%3C/svg%3E">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js" defer></script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flag-icons@7.2.3/css/flag-icons.min.css">
@@ -24,7 +33,7 @@
 <link rel="preload" href="fonts/inter-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/inter-cyrillic-600-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="fonts/fonts.css">
-<link rel="stylesheet" href="styles.css?v=20261212a">
+<link rel="stylesheet" href="styles.css?v=20261215n">
 
 </head>
 <body>
@@ -126,7 +135,7 @@
     display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px;
   ">
     <div style="display:flex;align-items:center;gap:12px">
-      <div style="width:32px;height:32px;background:linear-gradient(135deg,#5b8def,#c084fc);border-radius:7px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size: 19.5px;font-family:system-ui">T</div>
+      <div style="width:32px;height:32px;background:var(--accent);border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--accent-fg);font-weight:800;font-size: 19.5px;font-family:system-ui">T</div>
       <span style="font-size: 22px;font-weight:700;color:var(--fg-1,#e8eaef)">TuVPN Admin</span>
     </div>
     <div style="display:flex;gap:6px;align-items:center">
@@ -150,13 +159,10 @@
         <div class="brand-title">TuVPN</div>
         <div class="brand-sub">ADMIN · v3.0</div>
       </div>
+      <button type="button" class="icon-btn sidebar-close" id="sidebarClose" aria-label="Закрыть меню">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
     </div>
-
-    <button class="cmd-trigger" id="cmdTrigger" title="Открыть команды (⌘K)">
-      <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
-      <span class="label">Поиск или команда</span>
-      <kbd>⌘K</kbd>
-    </button>
 
     <nav class="nav">
       <div class="nav-section">Главное</div>
@@ -371,25 +377,29 @@
       <div class="page" id="page-blocked"></div>
     </div>
   </div>
-</div>
 
-<!-- =========================================================
-     COMMAND PALETTE (Cmd+K)
-     ========================================================= -->
-<div class="cmd-bg" id="cmdPalette">
-  <div class="cmd">
-    <div class="cmd-input-wrap">
-      <svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
-      <input class="cmd-input" id="cmdInput" placeholder="Поиск пользователей, действий, страниц...">
-      <span class="cmd-esc">ESC</span>
-    </div>
-    <div class="cmd-list" id="cmdList"></div>
-    <div class="cmd-foot">
-      <span class="k"><kbd>↑</kbd><kbd>↓</kbd> навигация</span>
-      <span class="k"><kbd>↵</kbd> выбрать</span>
-      <span class="k"><kbd>ESC</kbd> закрыть</span>
-    </div>
-  </div>
+  <nav class="tabbar" id="tabbar" aria-label="Разделы">
+    <button type="button" class="tabbar-btn active" data-page="dashboard">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
+      Обзор
+    </button>
+    <button type="button" class="tabbar-btn" data-page="users">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+      Люди
+    </button>
+    <button type="button" class="tabbar-btn" data-page="subs">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></svg>
+      Подписки
+    </button>
+    <button type="button" class="tabbar-btn" data-page="payments">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="14" x="2" y="5" rx="2"/><path d="M2 10h20"/></svg>
+      Оплаты
+    </button>
+    <button type="button" class="tabbar-btn" id="tabbarMore">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      Ещё
+    </button>
+  </nav>
 </div>
 
 <!-- =========================================================
@@ -883,7 +893,7 @@
      ========================================================= -->
 <div class="toast-wrap" id="toastWrap"></div>
 
-<script src="app.js?v=20261212d" defer></script>
+    <script src="app.js?v=20261215p" defer></script>
 
 <!-- ===== МОДАЛ РАССЫЛКИ ===== -->
 <div class="modal-bg" id="broadcastModal">
@@ -1188,7 +1198,7 @@
   </div>
 </div>
 
-    <script src="audit_frontend.js?v=20261212a" defer></script>
+    <script src="audit_frontend.js?v=20261215g" defer></script>
     <script src="blocked_frontend.js?v=20261212a" defer></script>
 </body>
 </html>

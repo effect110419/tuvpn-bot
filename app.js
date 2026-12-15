@@ -338,7 +338,7 @@ function applyTheme(theme) {
     root.setAttribute('data-theme', theme);
     try { localStorage.setItem(THEME_KEY, theme); } catch (e) {}
     const metaColor = document.querySelector('meta[name="theme-color"]');
-    if (metaColor) metaColor.content = theme === 'light' ? '#f6f2ee' : '#181310';
+    if (metaColor) metaColor.content = theme === 'light' ? '#eef3f1' : '#0e1412';
     redrawChartsForTheme();
   };
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -410,22 +410,27 @@ function redrawChartsForTheme() {
 const num = n => (n == null ? '—' : Number(n).toLocaleString('ru-RU'));
 const money = n => (n == null ? '—' : Number(n).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ₽');
 
+function parseAppDate(d) {
+  if (d == null || d === '') return null;
+  let s = String(d).trim();
+  if (s.endsWith('Z')) s = s.slice(0, -1) + '+00:00';
+  if (s.length > 10 && s[10] >= '0' && s[10] <= '9') s = s.slice(0, 10) + 'T' + s.slice(10);
+  const dt = new Date(s);
+  return Number.isNaN(dt.getTime()) ? null : dt;
+}
 const fmtDate = d => {
-  if (!d) return '—';
-  const dt = new Date(d);
-  if (isNaN(dt)) return '—';
+  const dt = parseAppDate(d);
+  if (!dt) return '—';
   return dt.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short', year: '2-digit' });
 };
 const fmtDateTime = d => {
-  if (!d) return '—';
-  const dt = new Date(d);
-  if (isNaN(dt)) return '—';
+  const dt = parseAppDate(d);
+  if (!dt) return '—';
   return dt.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
 };
 const fmtTimeAgo = d => {
-  if (!d) return '—';
-  const dt = new Date(d);
-  if (isNaN(dt)) return '—';
+  const dt = parseAppDate(d);
+  if (!dt) return '—';
   const s = (Date.now() - dt.getTime()) / 1000;
   if (s < 60) return Math.floor(s) + ' с назад';
   if (s < 3600) return Math.floor(s / 60) + ' мин назад';
@@ -433,8 +438,9 @@ const fmtTimeAgo = d => {
   return Math.floor(s / 86400) + ' дн назад';
 };
 const daysLeft = d => {
-  if (!d) return 0;
-  return Math.ceil((new Date(d) - Date.now()) / 1000 / 86400);
+  const dt = parseAppDate(d);
+  if (!dt) return 0;
+  return Math.ceil((dt.getTime() - Date.now()) / 86400000);
 };
 // Живая подписка: статус active и срок ещё не прошёл.
 // Строка со status=active и expires_at в прошлом — это ещё не выключенная истёкшая,
@@ -456,8 +462,8 @@ const avaInitial = u => {
 };
 const avaColor = uid => {
   const palette = [
-    ['#5b8def', '#67e8f9'], ['#c084fc', '#f472b6'], ['#4ade80', '#67e8f9'],
-    ['#facc15', '#fb923c'], ['#f87171', '#f472b6'], ['#67e8f9', '#5b8def'],
+    ['#2fbfb3', '#7dcec6'], ['#e6b450', '#e09a5a'], ['#3dce8a', '#7dcec6'],
+    ['#e6b450', '#e09a5a'], ['#f07178', '#e09a5a'], ['#7dcec6', '#2fbfb3'],
     ['#a855f7', '#f472b6'], ['#34d399', '#4ade80'],
   ];
   const idx = (Number(uid) || 0) % palette.length;
@@ -610,7 +616,7 @@ function attachUserSuggest(input, opts = {}) {
 window.attachUserSuggest = attachUserSuggest;
 window.resolveUserQuery = resolveUserQuery;
 window.findUsers = findUsers;
-const activeSubFor = uid => state.subs.find(s => Number(s.user_id) === Number(uid) && s.status === 'active');
+const activeSubFor = uid => state.subs.find(s => Number(s.user_id) === Number(uid) && subIsLive(s));
 
 function paneLoading(text) {
   return `<div class="pane-loading" role="status"><div class="pane-loading-orb"></div><div class="pane-loading-label">${text || 'Загружаем'}</div></div>`;
@@ -1346,11 +1352,33 @@ const PAGE_META = {
   blocked:    { sec: 'Инструменты', title: 'Блокировки бота' },
 };
 
+function stampMobileTableLabels(root) {
+  (root || document).querySelectorAll('table.tbl, table.data-table').forEach(table => {
+    const heads = [...table.querySelectorAll('thead th')].map(th => (th.textContent || '').trim());
+    table.querySelectorAll('tbody tr').forEach(tr => {
+      const cells = [...tr.children].filter(el => el.tagName === 'TD');
+      if (cells.length === 1 && cells[0].colSpan > 1) return;
+      cells.forEach((td, i) => { td.dataset.label = heads[i] || ''; });
+    });
+  });
+}
+
+function installMobileTableLabels() {
+  const host = document.getElementById('content');
+  if (!host || host._labelObs) return;
+  const run = () => stampMobileTableLabels(host);
+  host._labelObs = new MutationObserver(run);
+  host._labelObs.observe(host, { childList: true, subtree: true });
+  run();
+}
+
 function goPage(page) {
   if (!PAGE_META[page]) return;
   state.currentPage = page;
   $$('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.page === page));
+  $$('.tabbar-btn[data-page]').forEach(n => n.classList.toggle('active', n.dataset.page === page));
   $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + page));
+  document.body.classList.remove('sidebar-open');
   $('#crumbSec').textContent = PAGE_META[page].sec;
   $('#crumbNow').textContent = PAGE_META[page].title;
   // Re-render the active page (cheap, ensures fresh data)
@@ -1725,43 +1753,12 @@ function bindShortcuts() {
     const target = e.target;
     const inField = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
 
-    // Cmd+K / Ctrl+K — open palette
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      openCmd();
-      return;
-    }
-
     // ESC — закрывает верхнюю модалку стека (не первую по DOM)
     if (e.key === 'Escape') {
-      if ($('#cmdPalette').classList.contains('open')) { closeCmd(); return; }
       const topId = _topModalId();
       // confirmModal закрывает сам себя через showConfirm() — там нужен resolve(false)
       if (topId && topId !== 'confirmModal') { closeModal(topId); return; }
       if (topId === 'confirmModal') return;
-    }
-
-    // Inside cmd palette
-    if ($('#cmdPalette').classList.contains('open')) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        if (state.cmdActiveIdx < state.cmdItems.length - 1) state.cmdActiveIdx++;
-        highlightCmdActive();
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        if (state.cmdActiveIdx > 0) state.cmdActiveIdx--;
-        highlightCmdActive();
-        return;
-      }
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        const c = state.cmdItems[state.cmdActiveIdx];
-        if (c) c.run();
-        return;
-      }
-      return;
     }
 
     // Skip if typing in a field
@@ -1792,7 +1789,7 @@ function bindModalClicks() {
 }
 
 /* ===================== SPARKLINE (mini chart) ===================== */
-function sparkline(svg, values, color = '#5b8def') {
+function sparkline(svg, values, color = '#2fbfb3') {
   if (!values.length) return;
   const w = 60, h = 22;
   const max = Math.max(...values, 1);
@@ -1870,8 +1867,11 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#liveDot').title = 'Автообновление включено (клик — выключить)';
   $('#logoutBtn').addEventListener('click', doLogout);
   $('#quickGrantBtn').addEventListener('click', () => { $('#grantUid').value = ''; $('#grantUserHint').textContent = 'Пользователь должен сначала запустить бот.'; openModal('grantModal'); });
-  $('#cmdTrigger').addEventListener('click', openCmd);
   $('#themeToggleBtn').addEventListener('click', toggleTheme);
+  $$('.tabbar-btn[data-page]').forEach(btn => btn.addEventListener('click', () => goPage(btn.dataset.page)));
+  const moreBtn = $('#tabbarMore');
+  if (moreBtn) moreBtn.addEventListener('click', () => document.body.classList.add('sidebar-open'));
+  installMobileTableLabels();
 
   // Колокольчик алертов
   const bellBtn = $('#bellBtn');
@@ -1887,9 +1887,6 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!$('#bellWrap').contains(e.target)) alertsDrop.classList.remove('open');
     });
   }
-
-  // Cmd palette
-  $('#cmdInput').addEventListener('input', renderCmdList);
 
   // Modals
   bindModalClicks();
@@ -2208,7 +2205,7 @@ function renderMainChart(kind) {
   const canvas = $('#mainChart');
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
-  const color = kind === 'revenue' ? '#4fc4cf' : kind === 'payments' ? '#67e8f9' : '#c084fc';
+  const color = kind === 'revenue' ? '#2fbfb3' : kind === 'payments' ? '#7dcec6' : '#e6b450';
   const grad = ctx.createLinearGradient(0, 0, 0, 260);
   grad.addColorStop(0, color + '40');
   grad.addColorStop(1, color + '00');
@@ -2330,7 +2327,10 @@ async function renderUsersTable() {
   const pageUsers = resp.data || [];
   const total = resp.total || 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  if (state.usersPage >= totalPages) state.usersPage = totalPages - 1;
+  if (page >= totalPages) {
+    state.usersPage = totalPages - 1;
+    if (state.usersPage !== page) { renderUsersTable(); return; }
+  }
 
   $('#usersCounter').textContent = total + ' из ' + state.users.length;
   const tbody = $('#usersTbody');
@@ -2570,7 +2570,10 @@ async function renderSubsTable() {
   const pageSubs = resp.data || [];
   const total = resp.total || 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  if (state.subsPage >= totalPages) state.subsPage = totalPages - 1;
+  if (page >= totalPages) {
+    state.subsPage = totalPages - 1;
+    if (state.subsPage !== page) { renderSubsTable(); return; }
+  }
 
   $('#subsCounter').textContent = total + ' шт';
   const tbody = $('#subsTbody');
@@ -2688,11 +2691,11 @@ function exportPaymentsCsv() {
   const search = ($('#paymentsSearch').value || '').toLowerCase().trim();
   let list = state.payments.slice();
   if (f !== 'all') list = list.filter(p => p.status === f);
-  if (rf === 'pending') list = list.filter(p => p.receipt_status !== 'registered' && p.receipt_status !== 'not_required');
+  if (rf === 'pending') list = list.filter(p => p.status === 'succeeded' && p.receipt_status !== 'registered' && p.receipt_status !== 'not_required');
   if (rf === 'registered') list = list.filter(p => p.receipt_status === 'registered');
   if (search) {
     list = list.filter(p => {
-      const u = state.users.find(x => x.user_id === p.user_id) || {};
+      const u = userById(p.user_id) || {};
       const name = [u.first_name, u.last_name].filter(Boolean).join(' ');
       return String(p.user_id).includes(search) || (u.username || '').toLowerCase().includes(search)
         || name.toLowerCase().includes(search) || (p.provider_payment_id || '').includes(search);
@@ -2700,7 +2703,7 @@ function exportPaymentsCsv() {
   }
   const rows = [['Дата', 'user_id', 'Имя', 'Username', 'Сумма', 'Устройства', 'Месяцев', 'Провайдер', 'Статус', 'Email', 'Промо', 'Чек']];
   list.forEach(p => {
-    const u = state.users.find(x => x.user_id === p.user_id) || {};
+    const u = userById(p.user_id) || {};
     const name = [u.first_name, u.last_name].filter(Boolean).join(' ');
     rows.push([
       (p.paid_at || p.created_at || '').slice(0, 10),
@@ -2742,7 +2745,10 @@ async function renderPaymentsTable() {
   const list = resp.data || [];
   const total = resp.total || 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  if (state.paymentsPage >= totalPages) state.paymentsPage = totalPages - 1;
+  if (page >= totalPages) {
+    state.paymentsPage = totalPages - 1;
+    if (state.paymentsPage !== page) { renderPaymentsTable(); return; }
+  }
 
   $('#paymentsCounter').textContent = total + ' шт';
   const tbody = $('#paymentsTbody');
@@ -4719,7 +4725,7 @@ async function loadMonitorIncidents() {
   }
 }
 
-const MON_COLORS = ['#4fc4cf', '#f97316', '#c084fc', '#4ade80', '#facc15', '#f87171'];
+const MON_COLORS = ['#2fbfb3', '#e09a5a', '#7dcec6', '#3dce8a', '#e6b450', '#f07178'];
 const MON_DASHES = [[0,0], [8,4], [4,4], [12,4,2,4], [6,3], [2,2]];
 
 async function loadMonitorCharts() {
@@ -4855,6 +4861,8 @@ function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTi
 
     burger.addEventListener('click', toggleSidebar);
     backdrop.addEventListener('click', closeSidebar);
+    const sidebarClose = document.getElementById('sidebarClose');
+    if (sidebarClose) sidebarClose.addEventListener('click', closeSidebar);
 
     // Закрывать sidebar при клике на nav-item на мобиле
     document.querySelectorAll('.nav-item').forEach(item => {
@@ -5097,7 +5105,7 @@ async function loadFunnel() {
     if (!data.success) { host.innerHTML = '<div class="empty"><div class="title">Ошибка</div></div>'; return; }
     const f = data.funnel || [];
     const maxCount = Math.max(...f.map(s => s.count), 1);
-    const colors = ['#4fc4cf', '#6366f1', '#c084fc', '#4ade80'];
+    const colors = ['#2fbfb3', '#0f766e', '#7dcec6', '#3dce8a'];
     host.innerHTML = f.map((s, i) => {
       const widthPct = s.count === 0 ? 0 : Math.max(4, s.count / maxCount * 100);
       const dropFromPrev = i > 0 && f[i-1].count > 0
@@ -5439,7 +5447,11 @@ async function pollTicketMessages(ticketId) {
 }
 function escMsg(s) { return esc(String(s)).replace(/\n/g, '<br>'); }
 function fmtTimeShort(iso) { try { return new Date(iso).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch (e) { return iso || ''; } }
-function fmtDateShort(iso) { try { return new Date(iso).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' }); } catch (e) { return iso || ''; } }
+function fmtDateShort(iso) {
+  const dt = parseAppDate(iso);
+  if (!dt) return iso || '';
+  return dt.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
 
 
 /* === BROADCAST V2 === */
@@ -5728,7 +5740,7 @@ function openReceiptModal(payId) {
   const p = (state.payments || []).find(x => Number(x.id) === Number(payId));
   if (!p) { toast('Платёж не найден', 'error'); return; }
   _receiptCurrentPayId = payId;
-  const u = (state.users || []).find(x => x.user_id === p.user_id) || {};
+  const u = userById(p.user_id) || {};
   const name = [u.first_name, u.last_name].filter(Boolean).join(' ') || ('id:' + p.user_id);
   const handle = u.username ? '@' + u.username : '';
   const paidDate = p.paid_at ? fmtDateShort(p.paid_at) : (p.created_at ? fmtDateShort(p.created_at) : '—');

@@ -3,7 +3,7 @@ import logging
 import uuid
 import json
 import aiohttp
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import html as _html
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
@@ -65,12 +65,12 @@ def _sub_expires_utc(raw):
     if not raw:
         return None
     try:
-        exp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        # Свой разбор: в базе доля секунды бывает из 5 знаков, а Python 3.10
+        # такое через fromisoformat не читает и молча пропускает просроченных.
+        from proxy import _parse_expiry_dt
+        return _parse_expiry_dt(raw)
     except Exception:
         return None
-    if exp.tzinfo is not None:
-        exp = exp.astimezone(timezone.utc).replace(tzinfo=None)
-    return exp
 
 
 def _sub_is_live(row) -> bool:
@@ -368,6 +368,93 @@ async def _throttled_notify(user_id, text, kb=None):
         logging.warning(f"_throttled_notify failed user={user_id}: {e}")
         return False
 
+async def _handle_active_subscription(sub, now):
+    """Одна активная запись: предупредить, либо закрыть и выключить клиента на серверах."""
+    expires = _sub_expires_utc(sub.get("expires_at"))
+    if expires is None:
+        return
+
+    days_left = (expires - now).total_seconds() / 86400
+    user_id = sub["user_id"]
+    sub_id = sub["id"]
+
+    if days_left <= 0:
+        deactivate_subscription(sub_id)
+        uuids = set()
+        user = get_user(user_id)
+        if user and user.get("client_uuid"):
+            uuids.add(user["client_uuid"])
+        url = sub.get("sub_url") or ""
+        if "/sub/" in url:
+            uuids.add(url.split("/sub/")[-1].strip())
+        if uuids:
+            try:
+                from proxy import get_active_servers, xui_disable_client_on_server
+                for server in get_active_servers():
+                    for client_uuid in uuids:
+                        await asyncio.to_thread(
+                            xui_disable_client_on_server, server, client_uuid, False
+                        )
+            except Exception as e:
+                logging.error(f"disable expired on servers uid={user_id}: {e}")
+        if not sub.get("notified_expired") and days_left > -3:
+            sent = await _throttled_notify(
+                user_id,
+                "⚠️ <b>Ваша подписка TuVPN истекла</b>\n\n"
+                "Продлите подписку чтобы восстановить доступ к VPN. "
+                "Все ваши настройки сохранены — после оплаты ничего не нужно перенастраивать.",
+                InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="🛒 Продлить подписку", callback_data="buy")],
+                    [InlineKeyboardButton(text="💬 Поддержка", url="https://t.me/TuVPNSupport_bot")],
+                ])
+            )
+            if sent:
+                try:
+                    sb.table("subscriptions").update({"notified_expired": True}).eq("id", sub_id).execute()
+                except Exception:
+                    pass
+        return
+
+    if days_left <= 1 and not sub.get("notified_1d"):
+        sent = await _throttled_notify(
+            user_id,
+            f"⏰ <b>Завтра истекает ваша подписка TuVPN</b>\n\n"
+            f"📅 Активна до: <b>{expires.strftime('%d.%m.%Y %H:%M')}</b>\n"
+            f"📱 Тариф: {sub.get('devices', 1)} устр.\n\n"
+            f"Продлите сейчас — и не останетесь без VPN. "
+            f"Все ваши настройки сохранятся, ничего не нужно перенастраивать.",
+            InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🛒 Продлить", callback_data="buy")],
+                [InlineKeyboardButton(text="◀️ В меню", callback_data="back")],
+            ])
+        )
+        if sent:
+            try:
+                sb.table("subscriptions").update({"notified_1d": True}).eq("id", sub_id).execute()
+            except Exception:
+                pass
+        return
+
+    if days_left <= 3 and not sub.get("notified_3d"):
+        sent = await _throttled_notify(
+            user_id,
+            f"⏳ <b>Через 3 дня истекает ваша подписка TuVPN</b>\n\n"
+            f"📅 Активна до: <b>{expires.strftime('%d.%m.%Y')}</b>\n"
+            f"📱 Тариф: {sub.get('devices', 1)} устр.\n\n"
+            f"Продлите заранее чтобы не остаться без VPN. "
+            f"Не забудьте — за продление друзей вы получаете +7 дней 🎁",
+            InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🛒 Продлить", callback_data="buy")],
+                [InlineKeyboardButton(text="🤝 Позвать друга", callback_data="referral")],
+            ])
+        )
+        if sent:
+            try:
+                sb.table("subscriptions").update({"notified_3d": True}).eq("id", sub_id).execute()
+            except Exception:
+                pass
+
+
 async def check_expired():
     """
     Каждый час проверяет подписки и шлёт уведомления:
@@ -384,89 +471,21 @@ async def check_expired():
             continue
         _check_expired_running = True
         try:
-            r = sb.table("subscriptions").select("*").eq("status", "active").execute()
+            rows = []
+            start = 0
+            while True:
+                chunk = (sb.table("subscriptions").select("*").eq("status", "active")
+                         .range(start, start + 999).execute().data or [])
+                rows.extend(chunk)
+                if len(chunk) < 1000:
+                    break
+                start += 1000
             now = datetime.utcnow()
-            for sub in (r.data or []):
-                expires = _sub_expires_utc(sub.get("expires_at"))
-                if expires is None:
-                    continue
-
-                days_left = (expires - now).total_seconds() / 86400
-                user_id = sub["user_id"]
-                sub_id = sub["id"]
-
-                # ИСТЕКЛА
-                if days_left <= 0:
-                    deactivate_subscription(sub_id)
-                    user = get_user(user_id)
-                    client_uuid = user.get("client_uuid") if user else None
-                    if client_uuid:
-                        try:
-                            from proxy import get_active_servers, xui_disable_client_on_server
-                            for server in get_active_servers():
-                                await asyncio.to_thread(
-                                    xui_disable_client_on_server, server, client_uuid, False
-                                )
-                        except Exception as e:
-                            logging.error(f"disable expired on servers: {e}")
-                    if not sub.get("notified_expired"):
-                        sent = await _throttled_notify(
-                            user_id,
-                            "⚠️ <b>Ваша подписка TuVPN истекла</b>\n\n"
-                            "Продлите подписку чтобы восстановить доступ к VPN. "
-                            "Все ваши настройки сохранены — после оплаты ничего не нужно перенастраивать.",
-                            InlineKeyboardMarkup(inline_keyboard=[
-                                [InlineKeyboardButton(text="🛒 Продлить подписку", callback_data="buy")],
-                                [InlineKeyboardButton(text="💬 Поддержка", url="https://t.me/TuVPNSupport_bot")],
-                            ])
-                        )
-                        if sent:
-                            try:
-                                sb.table("subscriptions").update({"notified_expired": True}).eq("id", sub_id).execute()
-                            except Exception:
-                                pass
-                    continue
-
-                # ЗА 1 ДЕНЬ ДО ИСТЕЧЕНИЯ
-                if days_left <= 1 and not sub.get("notified_1d"):
-                    sent = await _throttled_notify(
-                        user_id,
-                        f"⏰ <b>Завтра истекает ваша подписка TuVPN</b>\n\n"
-                        f"📅 Активна до: <b>{expires.strftime('%d.%m.%Y %H:%M')}</b>\n"
-                        f"📱 Тариф: {sub.get('devices', 1)} устр.\n\n"
-                        f"Продлите сейчас — и не останетесь без VPN. "
-                        f"Все ваши настройки сохранятся, ничего не нужно перенастраивать.",
-                        InlineKeyboardMarkup(inline_keyboard=[
-                            [InlineKeyboardButton(text="🛒 Продлить", callback_data="buy")],
-                            [InlineKeyboardButton(text="◀️ В меню", callback_data="back")],
-                        ])
-                    )
-                    if sent:
-                        try:
-                            sb.table("subscriptions").update({"notified_1d": True}).eq("id", sub_id).execute()
-                        except Exception:
-                            pass
-                    continue
-
-                # ЗА 3 ДНЯ ДО ИСТЕЧЕНИЯ
-                if days_left <= 3 and not sub.get("notified_3d"):
-                    sent = await _throttled_notify(
-                        user_id,
-                        f"⏳ <b>Через 3 дня истекает ваша подписка TuVPN</b>\n\n"
-                        f"📅 Активна до: <b>{expires.strftime('%d.%m.%Y')}</b>\n"
-                        f"📱 Тариф: {sub.get('devices', 1)} устр.\n\n"
-                        f"Продлите заранее чтобы не остаться без VPN. "
-                        f"Не забудьте — за продление друзей вы получаете +7 дней 🎁",
-                        InlineKeyboardMarkup(inline_keyboard=[
-                            [InlineKeyboardButton(text="🛒 Продлить", callback_data="buy")],
-                            [InlineKeyboardButton(text="🤝 Позвать друга", callback_data="referral")],
-                        ])
-                    )
-                    if sent:
-                        try:
-                            sb.table("subscriptions").update({"notified_3d": True}).eq("id", sub_id).execute()
-                        except Exception:
-                            pass
+            for sub in rows:
+                try:
+                    await _handle_active_subscription(sub, now)
+                except Exception as e:
+                    logging.error(f"check_expired uid={sub.get('user_id')}: {e}")
             # === СЕРИЯ НАПОМИНАНИЙ ПОСЛЕ ИСТЕЧЕНИЯ (П.25) ===
             # Для inactive-подписок отправляем напоминания через 1д/3д/7д если нет новой оплаты
             try:
@@ -474,13 +493,12 @@ async def check_expired():
                 for sub in (exp_r.data or []):
                     user_id = sub["user_id"]
                     sub_id = sub["id"]
-                    try:
-                        expires = datetime.fromisoformat(sub["expires_at"].replace("Z", "+00:00")).replace(tzinfo=None)
-                    except Exception:
+                    expires = _sub_expires_utc(sub.get("expires_at"))
+                    if expires is None:
                         continue
                     hours_since = (now - expires).total_seconds() / 3600
-                    if hours_since < 20:
-                        continue  # ещё не прошло суток
+                    if hours_since < 20 or hours_since > 24 * 14:
+                        continue  # рано, либо окно напоминаний уже прошло
 
                     # Проверяем нет ли активной подписки (пользователь мог уже купить)
                     active_chk = sb.table("subscriptions").select("id").eq("user_id", user_id).eq("status", "active").limit(1).execute()
